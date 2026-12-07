@@ -91,10 +91,21 @@ def _classify_from_text(text: str) -> dict[str, Any]:
             if sig["service"] in services:
                 pol = services[sig["service"]]
                 urgency = "P0" if sig["hazard_score"] >= 0.85 else ("P1" if pol.default_sla_hours <= 24 else "P2")
+                urgency_score = 92.0 if urgency == "P0" else (72.0 if urgency == "P1" else 48.0)
+                escalates_daily = pol.service in {"pothole_repair", "water_pipeline_leak", "drain_desilting"}
+                daily_inc = 5.0 if escalates_daily else 0.0
                 return {
                     "service": pol.service,
                     "department": dept,
                     "urgency": urgency,
+                    "urgency_score": urgency_score,
+                    "daily_urgency_escalation": escalates_daily,
+                    "daily_urgency_increment": daily_inc,
+                    "escalation_reason": (
+                        f"{pol.service} deteriorates or creates compounding safety risk while unseen."
+                        if escalates_daily
+                        else f"{pol.service} maintains steady baseline severity without daily decay."
+                    ),
                     "sla_hours": pol.default_sla_hours,
                     "confidence": 0.92,
                 }
@@ -102,6 +113,10 @@ def _classify_from_text(text: str) -> dict[str, Any]:
         "service": "general_civic_complaint",
         "department": "General Municipal Grievance",
         "urgency": "P2",
+        "urgency_score": 42.0,
+        "daily_urgency_escalation": False,
+        "daily_urgency_increment": 0.0,
+        "escalation_reason": "General complaint stays at steady urgency unless escalated or corroborated.",
         "sla_hours": 72,
         "confidence": 0.72,
     }
@@ -199,6 +214,10 @@ def build_test_service(monkeypatch: pytest.MonkeyPatch, tmp_path: Any):
                 "service": cls["service"],
                 "department": cls["department"],
                 "urgency": cls["urgency"],
+                "urgency_score": cls["urgency_score"],
+                "daily_urgency_escalation": cls["daily_urgency_escalation"],
+                "daily_urgency_increment": cls["daily_urgency_increment"],
+                "escalation_reason": cls["escalation_reason"],
                 "sla_hours": cls["sla_hours"],
                 "confidence": conf if jurisdiction_clear else min(conf, 0.7),
                 "jurisdiction_clear": jurisdiction_clear,

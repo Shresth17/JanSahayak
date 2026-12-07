@@ -66,7 +66,20 @@ def test_p0_emergency_fast_path_and_dedup(build_test_service) -> None:
     assert res1["dispatch_result"]["emergency_112_warning"] is True
     p0_id = res1["master_case_id"]
 
-    # Second citizen within 200m attaches to same P0 master ID
+    # Second citizen with same citizen_id does NOT inflate P0 report_count
+    res_repeat = svc.submit_grievance(
+        IntakeRequest(
+            payload=RawPayload(
+                citizen_id="citizen-1",
+                vision=[VisionInput(image_b64=make_jpeg_b64())],
+                location=GeoLocation(lat=28.6201, lon=77.2101),
+            )
+        )
+    )
+    assert res_repeat["master_case_id"] == p0_id
+    assert res_repeat["unique_reporter_count"] == 1
+
+    # Second unique citizen within 200m attaches to same P0 master ID and increments count
     res2 = svc.submit_grievance(
         IntakeRequest(
             payload=RawPayload(
@@ -123,6 +136,8 @@ def test_bounded_self_correction_repairs_invalid_json(build_test_service) -> Non
         assert "failed Pydantic schema validation" in user_msg
         return (
             '{"service": "pothole_repair", "department": "Public Works & Roads", "urgency": "P2", '
+            '"urgency_score": 50.0, "daily_urgency_escalation": true, "daily_urgency_increment": 5.0, '
+            '"escalation_reason": "Road pothole worsens daily until repaired.", '
             '"sla_hours": 72, "confidence": 0.91, "jurisdiction_clear": true, "ward_or_gp": "Ward-5", '
             '"issue_summary": "Big pothole on station road", "rationale": "Fixed schema on retry."}'
         )
@@ -167,6 +182,10 @@ def test_hitl_triage_interrupt_after_max_retries(build_test_service) -> None:
                 "service": "water_pipeline_leak",
                 "department": "Water Supply & Jal Board",
                 "urgency": "P1",
+                "urgency_score": 72.0,
+                "daily_urgency_escalation": True,
+                "daily_urgency_increment": 5.0,
+                "escalation_reason": "Active pipeline leak wastes water and damages roads daily.",
                 "sla_hours": 12,
                 "confidence": 1.0,
                 "jurisdiction_clear": True,
@@ -214,7 +233,7 @@ def test_geo_semantic_fold_unique_citizen_and_fake_closure_l2(build_test_service
     assert r2["unique_reporter_count"] == 2
     assert r2["priority_score"] > r1["priority_score"]
 
-    # Same Citizen 1 reports again -> unique count stays 2
+    # Same Citizen 1 reports again -> unique count stays 2 (anti-spam: no priority or urgency boost)
     r3 = svc.submit_grievance(
         IntakeRequest(
             payload=RawPayload(
@@ -227,6 +246,8 @@ def test_geo_semantic_fold_unique_citizen_and_fake_closure_l2(build_test_service
     )
     assert r3["case_action"] == "FOLD"
     assert r3["unique_reporter_count"] == 2
+    assert r3["priority_score"] == r2["priority_score"]
+    assert "REPEAT_SAME_CITIZEN_NO_BOOST" in r3["routing_decision"]["policy_tags"]
 
     # Official closes the case -> Citizen 3 reports recurrence within 30d -> Fake-Closure L2 + DM Audit
     svc.repo.update_case_status(case_id, status="CLOSED", operator_id="official-9", notes="Marked fixed")
@@ -389,3 +410,242 @@ def test_audio_provider_registry_switches_whisper_and_bhashini() -> None:
     bhashini_bundle = build_adapters(Settings(audio_provider="bhashini", citizen_hmac_secret="x"))
     assert isinstance(whisper_bundle.audio, WhisperAudioAdapter)
     assert isinstance(bhashini_bundle.audio, BhashiniAudioAdapter)
+
+
+def test_corroboration_escalates_urgency_and_ranks_official_cases(build_test_service) -> None:
+    svc = build_test_service()
+
+    # Case A: P2 streetlight reported by 1 citizen, then repeated by SAME citizen (must NOT escalate)
+    a1 = svc.submit_grievance(
+        IntakeRequest(
+            payload=RawPayload(
+                citizen_id="spammer-1",
+                text="Broken streetlight near Ward 10 school gate",
+                location=GeoLocation(lat=28.6100, lon=77.2000),
+                ward_or_gp="Ward-10",
+            )
+        )
+    )
+    case_a = a1["master_case_id"]
+    assert a1["routing_decision"]["urgency"] == "P2"
+    assert a1["priority_score"] == 2.0
+
+    for _ in range(2):
+        repeat = svc.submit_grievance(
+            IntakeRequest(
+                payload=RawPayload(
+                    citizen_id="spammer-1",
+                    text="Broken streetlight near Ward 10 school gate",
+                    location=GeoLocation(lat=28.6100, lon=77.2000),
+                    ward_or_gp="Ward-10",
+                )
+            )
+        )
+        assert repeat["master_case_id"] == case_a
+        assert repeat["unique_reporter_count"] == 1
+        assert repeat["priority_score"] == 2.0
+        assert repeat["routing_decision"]["urgency"] == "P2"
+        assert "REPEAT_SAME_CITIZEN_NO_BOOST" in repeat["routing_decision"]["policy_tags"]
+
+    # Case B: Single-citizen P1 water leak (higher urgency than 1-citizen P2 Case A)
+    b1 = svc.submit_grievance(
+        IntakeRequest(
+            payload=RawPayload(
+                citizen_id="water-cit-1",
+                text="Water pipeline burst near Sector 2 market",
+                location=GeoLocation(lat=28.7000, lon=77.3000),
+                ward_or_gp="Ward-2",
+            )
+        )
+    )
+    case_b = b1["master_case_id"]
+    assert b1["routing_decision"]["urgency"] == "P1"
+
+    # Before Case A gets more unique citizens: Case B (P1) must rank #1 above Case A (P2)
+    ranked_1 = svc.repo.list_cases()
+    assert [c["case_id"] for c in ranked_1] == [case_b, case_a]
+    assert ranked_1[0]["rank"] == 1 and ranked_1[0]["urgency"] == "P1"
+    assert ranked_1[1]["rank"] == 2 and ranked_1[1]["urgency"] == "P2"
+
+    # Now 4 more UNIQUE citizens corroborate Case A -> 3rd upgrades P2->P1, 5th upgrades P1->P0!
+    for idx, cid in enumerate(("uniq-2", "uniq-3", "uniq-4", "uniq-5"), start=2):
+        fold = svc.submit_grievance(
+            IntakeRequest(
+                payload=RawPayload(
+                    citizen_id=cid,
+                    text="Street lamp not working near Ward 10 school gate",
+                    location=GeoLocation(lat=28.6101, lon=77.2001),
+                    ward_or_gp="Ward-10",
+                )
+            )
+        )
+        assert fold["master_case_id"] == case_a
+        assert fold["unique_reporter_count"] == idx
+        if idx == 3:
+            assert fold["routing_decision"]["urgency"] == "P1"
+            assert fold["routing_decision"]["sla_hours"] <= 24
+            assert "CORROBORATION_URGENCY_ESCALATED" in fold["routing_decision"]["policy_tags"]
+        if idx == 5:
+            assert fold["routing_decision"]["urgency"] == "P0"
+            assert fold["routing_decision"]["sla_hours"] <= 2
+
+    # Now Case A (P0, 5 unique citizens) must rank #1 above Case B (P1, 1 citizen)
+    ranked_2 = svc.repo.list_cases()
+    assert [c["case_id"] for c in ranked_2] == [case_a, case_b]
+    assert ranked_2[0]["urgency"] == "P0"
+    assert ranked_2[0]["urgency_rank"] == 4
+    assert ranked_2[0]["unique_reporter_count"] == 5
+    assert 0.0 < ranked_2[0]["urgency_score"] <= 100.0
+    assert ranked_2[0]["urgency_score"] > ranked_2[1]["urgency_score"]
+
+
+def test_daily_urgency_escalation_and_freeze_on_work_started(build_test_service) -> None:
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    def custom_triage(user_msg: str) -> str:
+        canon = json.loads(user_msg.split("Canonical multimodal intake:\n", 1)[1].split("\n\nAttempt", 1)[0])
+        desc = (canon.get("merged_description") or "").lower()
+        if "air pollution" in desc:
+            return json.dumps(
+                {
+                    "service": "general_civic_complaint",
+                    "department": "General Municipal Grievance",
+                    "urgency": "P2",
+                    "urgency_score": 58.0,
+                    "daily_urgency_escalation": False,
+                    "daily_urgency_increment": 0.0,
+                    "escalation_reason": "Chronic air pollution baseline urgency stays constant over days.",
+                    "sla_hours": 72,
+                    "confidence": 0.89,
+                    "jurisdiction_clear": True,
+                    "ward_or_gp": canon.get("ward_or_gp"),
+                    "issue_summary": "Chronic air pollution and smog in ward",
+                    "rationale": "Chronic pollution without acute structural decay.",
+                }
+            )
+        return json.dumps(
+            {
+                "service": "pothole_repair",
+                "department": "Public Works & Roads",
+                "urgency": "P2",
+                "urgency_score": 45.0,
+                "daily_urgency_escalation": True,
+                "daily_urgency_increment": 10.0,
+                "escalation_reason": "Damaged school building / big pothole poses worsening safety hazard daily.",
+                "sla_hours": 72,
+                "confidence": 0.93,
+                "jurisdiction_clear": True,
+                "ward_or_gp": canon.get("ward_or_gp"),
+                "issue_summary": "Damaged school road pothole hazard",
+                "rationale": "Needs urgent repair before deterioration escalates.",
+            }
+        )
+
+    svc = build_test_service(triage_override_fn=custom_triage)
+
+    # Case 1: Air pollution -> higher initial score (58/100) but NO daily escalation
+    air_res = svc.submit_grievance(
+        IntakeRequest(
+            payload=RawPayload(
+                citizen_id="air-cit-1",
+                text="Air pollution dust and smog problem in Sector 4",
+                location=GeoLocation(lat=28.6100, lon=77.2100),
+                ward_or_gp="Ward-4",
+            )
+        )
+    )
+    air_case = air_res["master_case_id"]
+    assert air_res["routing_decision"]["urgency_score"] == 58.0
+    assert air_res["routing_decision"]["daily_urgency_escalation"] is False
+    assert air_res["routing_decision"]["daily_urgency_increment"] == 0.0
+
+    # Case 2: Pothole / school hazard -> lower initial score (45/100) + 10/day escalation
+    school_res = svc.submit_grievance(
+        IntakeRequest(
+            payload=RawPayload(
+                citizen_id="school-cit-1",
+                text="Big pothole near damaged school building gate",
+                location=GeoLocation(lat=28.6900, lon=77.2900),
+                ward_or_gp="Ward-8",
+            )
+        )
+    )
+    school_case = school_res["master_case_id"]
+    assert school_res["routing_decision"]["urgency_score"] == 45.0
+    assert school_res["routing_decision"]["daily_urgency_escalation"] is True
+    assert school_res["routing_decision"]["daily_urgency_increment"] == 10.0
+
+    # Day 0: Air pollution (58) ranks #1 above pothole (45)
+    now = datetime.now(timezone.utc)
+    day0 = svc.repo.list_cases(as_of=now)
+    assert [c["case_id"] for c in day0] == [air_case, school_case]
+
+    # Day 2 unseen: Pothole gains 2 * 10 = +20 -> 65.0 (P1) and overtakes air pollution (58.0 P2)!
+    day2 = svc.repo.list_cases(as_of=now + timedelta(days=2, minutes=1))
+    assert [c["case_id"] for c in day2] == [school_case, air_case]
+    assert day2[0]["urgency_score"] == 65.0
+    assert day2[0]["urgency"] == "P1"
+    assert day2[0]["days_unseen"] == 2
+    assert day2[1]["urgency_score"] == 58.0
+
+    # Day 4 unseen: Pothole reaches 85.0 (P0), Day 20 caps strictly at 100.0
+    day4_school = svc.repo.get_case(school_case, as_of=now + timedelta(days=4, minutes=1))
+    assert day4_school is not None
+    assert day4_school["urgency_score"] == 85.0
+    assert day4_school["urgency"] == "P0"
+
+    day20_school = svc.repo.get_case(school_case, as_of=now + timedelta(days=20))
+    assert day20_school is not None
+    assert day20_school["urgency_score"] == 100.0
+
+    # Official starts work (IN_PROGRESS): accrued score at work start freezes daily aging
+    updated = svc.repo.update_case_status(
+        school_case,
+        status="IN_PROGRESS",
+        operator_id="off-1",
+        notes="Repair crew dispatched",
+    )
+    assert updated is not None
+    assert updated["work_started_at"] is not None
+    frozen_score = updated["urgency_score"]
+    future_after_start = svc.repo.get_case(school_case, as_of=now + timedelta(days=15))
+    assert future_after_start is not None
+    assert future_after_start["urgency_score"] == frozen_score
+    assert future_after_start["daily_urgency_added"] == 0.0
+
+
+def test_self_correction_rejects_invalid_daily_escalation_combo(build_test_service) -> None:
+    attempts = {"count": 0}
+
+    def invalid_escalation_then_valid(_: str) -> str:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return (
+                '{"service": "pothole_repair", "department": "Public Works & Roads", "urgency": "P2", '
+                '"urgency_score": 50.0, "daily_urgency_escalation": false, "daily_urgency_increment": 8.0, '
+                '"sla_hours": 72, "confidence": 0.9, "jurisdiction_clear": true, "ward_or_gp": "Ward-5", '
+                '"issue_summary": "Big pothole", "rationale": "Contradictory increment."}'
+            )
+        return (
+            '{"service": "pothole_repair", "department": "Public Works & Roads", "urgency": "P2", '
+            '"urgency_score": 50.0, "daily_urgency_escalation": true, "daily_urgency_increment": 8.0, '
+            '"escalation_reason": "Pothole requires daily escalation.", '
+            '"sla_hours": 72, "confidence": 0.9, "jurisdiction_clear": true, "ward_or_gp": "Ward-5", '
+            '"issue_summary": "Big pothole", "rationale": "Fixed escalation flags."}'
+        )
+
+    svc = build_test_service(triage_override_fn=invalid_escalation_then_valid)
+    res = svc.submit_grievance(
+        IntakeRequest(
+            payload=RawPayload(
+                citizen_id="cit-esc-check",
+                text="Big pothole on Ward 5 main road",
+                location=GeoLocation(lat=28.6400, lon=77.2300),
+                ward_or_gp="Ward-5",
+            )
+        )
+    )
+    assert res["status"] == "TICKETED"
+    assert attempts["count"] == 2
+    assert "self_correction" in [e["node"] for e in res["audit_log"]]

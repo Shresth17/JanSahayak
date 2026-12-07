@@ -1,0 +1,374 @@
+{
+  "scenario": "Closed <30d match -> Fake-Closure L2 Reopen + DM Audit Feed",
+  "official_close_response": {
+    "case_id": "JS-2E27BD5FA6",
+    "department": "Solid Waste & Sanitation",
+    "service": "garbage_collection",
+    "issue_summary": "Garbage pile overflowing near Ward 4 Gandhi Chowk for 3 days.",
+    "urgency": "P1",
+    "sla_hours": 24,
+    "status": "CLOSED",
+    "escalation_level": 0,
+    "ward_or_gp": "Ward-4",
+    "lat": 28.6139,
+    "lon": 77.209,
+    "unique_reporter_count": 2,
+    "base_priority": 5.0,
+    "priority_score": 6.0397,
+    "assigned_queue": "QUEUE_SWM_SANITATION",
+    "metadata": {
+      "landmark": "Gandhi Chowk",
+      "languages": [
+        "en"
+      ],
+      "channel": "user_portal"
+    },
+    "created_at": "2026-12-07T05:57:17.823854+00:00",
+    "updated_at": "2026-12-07T05:59:53.749761+00:00",
+    "closed_at": "2026-12-07T05:59:53.749761+00:00"
+  },
+  "citizen_recurrence_request": {
+    "payload": {
+      "citizen_id": "test-user-008",
+      "channel": "user_portal",
+      "text": "Garbage pile still overflowing near Ward 4 Gandhi Chowk",
+      "location": {
+        "lat": 28.6139,
+        "lon": 77.209,
+        "source": "device_gps"
+      },
+      "ward_or_gp": "Ward-4"
+    }
+  },
+  "citizen_recurrence_response": {
+    "thread_id": "THR-E0CB5791806E",
+    "status": "TICKETED",
+    "pending_interrupt": null,
+    "master_case_id": "JS-2E27BD5FA6",
+    "case_action": "FAKE_CLOSURE",
+    "is_p0_emergency": false,
+    "escalation_level": 2,
+    "unique_reporter_count": 3,
+    "priority_score": 6.6479,
+    "triage_output": {
+      "service": "garbage_collection",
+      "department": "Solid Waste & Sanitation",
+      "urgency": "P1",
+      "sla_hours": 24,
+      "confidence": 0.9,
+      "jurisdiction_clear": true,
+      "ward_or_gp": "Ward-4",
+      "issue_summary": "Garbage pile still overflowing near Ward 4 Gandhi Chowk.",
+      "rationale": "The issue pertains to garbage collection in a specific ward, indicating a need for prompt attention to maintain sanitation and public health."
+    },
+    "modality_conflicts": [],
+    "routing_decision": {
+      "queue_name": "QUEUE_SWM_SANITATION",
+      "department": "Solid Waste & Sanitation",
+      "service": "garbage_collection",
+      "urgency": "P1",
+      "sla_hours": 12,
+      "is_p0_emergency": false,
+      "escalation_level": 2,
+      "policy_tags": [
+        "FAKE_CLOSURE_RECURRENCE",
+        "L2_ESCALATION",
+        "DM_AUDIT_NOTIFIED"
+      ],
+      "master_case_id": "JS-2E27BD5FA6"
+    },
+    "dispatch_result": {
+      "dispatch_id": "DSP-05E004287B",
+      "ticket_id": "TKT-71056E9D",
+      "master_case_id": "JS-2E27BD5FA6",
+      "queue_name": "QUEUE_SWM_SANITATION",
+      "is_p0_emergency": false,
+      "escalation_level": 2,
+      "citizen_message": "Grievance TKT-71056E9D linked to Master Case JS-2E27BD5FA6 and REOPENED at L2 Escalation with DM Audit notification. Queue: QUEUE_SWM_SANITATION (SLA 12h).",
+      "emergency_112_warning": false,
+      "unique_reporter_count": 3,
+      "priority_score": 6.6479,
+      "dashboard_updated": true,
+      "metadata": {
+        "department": "Solid Waste & Sanitation",
+        "service": "garbage_collection",
+        "urgency": "P1",
+        "policy_tags": [
+          "FAKE_CLOSURE_RECURRENCE",
+          "L2_ESCALATION",
+          "DM_AUDIT_NOTIFIED"
+        ],
+        "case_action": "FAKE_CLOSURE"
+      }
+    },
+    "audit_log": [
+      {
+        "node": "privacy_router",
+        "turn": 1,
+        "delta_only": false,
+        "active_modalities": [
+          "text"
+        ],
+        "citizen_hash_prefix": "1e571a008443"
+      },
+      {
+        "node": "text_normalizer",
+        "turn": 1,
+        "language": "en",
+        "pii_redacted": 0
+      },
+      {
+        "node": "cross_modal_fusion",
+        "hazard_score": 0.2,
+        "conflicts": 0,
+        "missing_slots": []
+      },
+      {
+        "node": "semantic_triage",
+        "valid": true,
+        "attempt": 0,
+        "department": "Solid Waste & Sanitation",
+        "service": "garbage_collection",
+        "confidence": 0.9
+      },
+      {
+        "node": "geo_semantic_radar",
+        "match_status": "CLOSED_RECURRENCE",
+        "similarity": 0.9505,
+        "matched_case_id": "JS-2E27BD5FA6",
+        "used_gps": true,
+        "radius_m": 300.0
+      },
+      {
+        "node": "fake_closure",
+        "master_case_id": "JS-2E27BD5FA6",
+        "escalation_level": 2,
+        "dm_audit_notified": true
+      },
+      {
+        "node": "rules_engine",
+        "queue_name": "QUEUE_SWM_SANITATION",
+        "sla_hours": 12,
+        "policy_tags": [
+          "FAKE_CLOSURE_RECURRENCE",
+          "L2_ESCALATION",
+          "DM_AUDIT_NOTIFIED"
+        ]
+      },
+      {
+        "node": "dispatch_analytics",
+        "dispatch_id": "DSP-05E004287B",
+        "ticket_id": "TKT-71056E9D"
+      }
+    ]
+  },
+  "official_audit_feed_response": {
+    "dm_audit_feed": [
+      {
+        "event_id": "DMA-1471E3E4A4",
+        "case_id": "JS-2E27BD5FA6",
+        "event_type": "FAKE_CLOSURE_RECURRENCE",
+        "severity": "HIGH",
+        "summary": "Case JS-2E27BD5FA6 (Solid Waste & Sanitation/garbage_collection) recurred within 30d after closure; escalated to L2.",
+        "payload": {
+          "citizen_hash": "1e571a008443c337914465bd0c10522926d3843298eb3a76ee5be06552cca0c4",
+          "reason": "Garbage pile still overflowing near Ward 4 Gandhi Chowk.",
+          "escalation_level": 2
+        },
+        "created_at": "2026-12-07T05:59:57.093200+00:00"
+      }
+    ],
+    "triage_corrections": [],
+    "audit_ledger": [
+      {
+        "entry_id": "AUD-5185945270",
+        "thread_id": "THR-E0CB5791806E",
+        "case_id": "JS-2E27BD5FA6",
+        "node_name": "dispatch_analytics",
+        "action": "TICKETED_AND_DISPATCHED",
+        "details": {
+          "dispatch_id": "DSP-05E004287B",
+          "ticket_id": "TKT-71056E9D",
+          "queue_name": "QUEUE_SWM_SANITATION",
+          "is_p0": false
+        },
+        "created_at": "2026-12-07T05:59:57.112203+00:00"
+      },
+      {
+        "entry_id": "AUD-5972005F7B",
+        "thread_id": "THR-E0CB5791806E",
+        "case_id": "JS-2E27BD5FA6",
+        "node_name": "rules_engine",
+        "action": "ROUTING_ENFORCED",
+        "details": {
+          "queue_name": "QUEUE_SWM_SANITATION",
+          "department": "Solid Waste & Sanitation",
+          "service": "garbage_collection",
+          "urgency": "P1",
+          "sla_hours": 12,
+          "is_p0_emergency": false,
+          "escalation_level": 2,
+          "policy_tags": [
+            "FAKE_CLOSURE_RECURRENCE",
+            "L2_ESCALATION",
+            "DM_AUDIT_NOTIFIED"
+          ],
+          "master_case_id": "JS-2E27BD5FA6"
+        },
+        "created_at": "2026-12-07T05:59:57.109203+00:00"
+      },
+      {
+        "entry_id": "AUD-4B99E0984A",
+        "thread_id": "official-officer-audit",
+        "case_id": "JS-2E27BD5FA6",
+        "node_name": "OFFICIAL_PORTAL",
+        "action": "STATUS_UPDATED_CLOSED",
+        "details": {
+          "operator_id": "officer-audit",
+          "notes": "Marked cleared"
+        },
+        "created_at": "2026-12-07T05:59:53.749761+00:00"
+      },
+      {
+        "entry_id": "AUD-DB6CAE1909",
+        "thread_id": "THR-943F7D74171E",
+        "case_id": "JS-2E27BD5FA6",
+        "node_name": "dispatch_analytics",
+        "action": "TICKETED_AND_DISPATCHED",
+        "details": {
+          "dispatch_id": "DSP-EC8363D95F",
+          "ticket_id": "TKT-F9F5B14C",
+          "queue_name": "QUEUE_SWM_SANITATION",
+          "is_p0": false
+        },
+        "created_at": "2026-12-07T05:59:53.214112+00:00"
+      },
+      {
+        "entry_id": "AUD-ACA9C9160D",
+        "thread_id": "THR-943F7D74171E",
+        "case_id": "JS-2E27BD5FA6",
+        "node_name": "rules_engine",
+        "action": "ROUTING_ENFORCED",
+        "details": {
+          "queue_name": "QUEUE_SWM_SANITATION",
+          "department": "Solid Waste & Sanitation",
+          "service": "garbage_collection",
+          "urgency": "P1",
+          "sla_hours": 24,
+          "is_p0_emergency": false,
+          "escalation_level": 0,
+          "policy_tags": [
+            "FOLDED_TO_MASTER_CASE"
+          ],
+          "master_case_id": "JS-2E27BD5FA6"
+        },
+        "created_at": "2026-12-07T05:59:53.211114+00:00"
+      },
+      {
+        "entry_id": "AUD-4EC1E412E3",
+        "thread_id": "THR-21F67F91E6EF",
+        "case_id": "JS-AEC1B62F26",
+        "node_name": "dispatch_analytics",
+        "action": "TICKETED_AND_DISPATCHED",
+        "details": {
+          "dispatch_id": "DSP-2288E95502",
+          "ticket_id": "TKT-3DD86CFA",
+          "queue_name": "QUEUE_GENERAL_HELPDESK",
+          "is_p0": false
+        },
+        "created_at": "2026-12-07T05:59:50.265217+00:00"
+      },
+      {
+        "entry_id": "AUD-F39B768E24",
+        "thread_id": "THR-21F67F91E6EF",
+        "case_id": "JS-AEC1B62F26",
+        "node_name": "rules_engine",
+        "action": "ROUTING_ENFORCED",
+        "details": {
+          "queue_name": "QUEUE_GENERAL_HELPDESK",
+          "department": "General Municipal Grievance",
+          "service": "general_civic_complaint",
+          "urgency": "P3",
+          "sla_hours": 72,
+          "is_p0_emergency": false,
+          "escalation_level": 0,
+          "policy_tags": [
+            "NEW_MASTER_CASE"
+          ],
+          "master_case_id": "JS-AEC1B62F26"
+        },
+        "created_at": "2026-12-07T05:59:50.246208+00:00"
+      },
+      {
+        "entry_id": "AUD-7D4CBA809D",
+        "thread_id": "THR-80C116A246FC",
+        "case_id": "JS-D17E3B7C32",
+        "node_name": "dispatch_analytics",
+        "action": "TICKETED_AND_DISPATCHED",
+        "details": {
+          "dispatch_id": "DSP-D86FF60897",
+          "ticket_id": "TKT-F4AEDC2A",
+          "queue_name": "QUEUE_PWD_ROADS",
+          "is_p0": false
+        },
+        "created_at": "2026-12-07T05:59:46.457273+00:00"
+      },
+      {
+        "entry_id": "AUD-57B78242E2",
+        "thread_id": "THR-80C116A246FC",
+        "case_id": "JS-D17E3B7C32",
+        "node_name": "rules_engine",
+        "action": "ROUTING_ENFORCED",
+        "details": {
+          "queue_name": "QUEUE_PWD_ROADS",
+          "department": "Public Works & Roads",
+          "service": "pothole_repair",
+          "urgency": "P1",
+          "sla_hours": 24,
+          "is_p0_emergency": false,
+          "escalation_level": 0,
+          "policy_tags": [
+            "NEW_MASTER_CASE"
+          ],
+          "master_case_id": "JS-D17E3B7C32"
+        },
+        "created_at": "2026-12-07T05:59:46.452274+00:00"
+      },
+      {
+        "entry_id": "AUD-0F94D51795",
+        "thread_id": "THR-B5E1F9C56039",
+        "case_id": "JS-2E27BD5FA6",
+        "node_name": "dispatch_analytics",
+        "action": "TICKETED_AND_DISPATCHED",
+        "details": {
+          "dispatch_id": "DSP-1A6227645F",
+          "ticket_id": "TKT-3F061D78",
+          "queue_name": "QUEUE_SWM_SANITATION",
+          "is_p0": false
+        },
+        "created_at": "2026-12-07T05:57:17.865866+00:00"
+      },
+      {
+        "entry_id": "AUD-1D318624AD",
+        "thread_id": "THR-B5E1F9C56039",
+        "case_id": "JS-2E27BD5FA6",
+        "node_name": "rules_engine",
+        "action": "ROUTING_ENFORCED",
+        "details": {
+          "queue_name": "QUEUE_SWM_SANITATION",
+          "department": "Solid Waste & Sanitation",
+          "service": "garbage_collection",
+          "urgency": "P1",
+          "sla_hours": 24,
+          "is_p0_emergency": false,
+          "escalation_level": 0,
+          "policy_tags": [
+            "NEW_MASTER_CASE"
+          ],
+          "master_case_id": "JS-2E27BD5FA6"
+        },
+        "created_at": "2026-12-07T05:57:17.850666+00:00"
+      }
+    ]
+  }
+}

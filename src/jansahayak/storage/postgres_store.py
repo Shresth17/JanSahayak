@@ -4,20 +4,26 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 import psycopg2
 import psycopg2.extras
 
 from jansahayak.schemas.triage import GeoMatchResult
-from jansahayak.storage.base import compute_priority_score
-
-_URGENCY_BASE_PRIORITY: dict[str, float] = {
-    "P0": 10.0,
-    "P1": 5.0,
-    "P2": 2.0,
-    "P3": 1.0,
-}
+from jansahayak.storage.base import (
+    URGENCY_BASE_PRIORITY,
+    URGENCY_DEFAULT_SCORE,
+    URGENCY_MIN_SCORE,
+    URGENCY_RANK,
+    URGENCY_SLA_CAP,
+    FoldResult,
+    compute_effective_aging,
+    compute_escalated_urgency,
+    compute_priority_score,
+    max_urgency,
+    score_to_urgency_tier,
+)
 
 
 def _vec_literal(vec: list[float]) -> str:
@@ -61,15 +67,17 @@ class PostgresCaseRepository:
                 hashes = list(row["citizen_hashes"] or [])
                 if citizen_hash not in hashes:
                     hashes.append(citizen_hash)
-                new_count = int(row["report_count"]) + 1
-                cur.execute(
-                    """
-                    UPDATE p0_incidents
-                    SET report_count = %s, citizen_hashes = %s::jsonb, updated_at = NOW()
-                    WHERE p0_master_id = %s
-                    """,
-                    (new_count, json.dumps(hashes), row["p0_master_id"]),
-                )
+                    new_count = len(hashes)
+                    cur.execute(
+                        """
+                        UPDATE p0_incidents
+                        SET report_count = %s, citizen_hashes = %s::jsonb, updated_at = NOW()
+                        WHERE p0_master_id = %s
+                        """,
+                        (new_count, json.dumps(hashes), row["p0_master_id"]),
+                    )
+                else:
+                    new_count = int(row["report_count"])
                 return str(row["p0_master_id"]), True, new_count
 
             p0_id = f"P0-{uuid.uuid4().hex[:10].upper()}"
@@ -191,24 +199,100 @@ class PostgresCaseRepository:
         )
         return bool(cur.fetchone()["inserted"])
 
-    def fold_to_master_case(self, case_id: str, citizen_hash: str, alpha: float, cap: float) -> tuple[int, float]:
+    def fold_to_master_case(
+        self,
+        case_id: str,
+        citizen_hash: str,
+        alpha: float,
+        cap: float,
+        incoming_urgency: str | None = None,
+        incoming_urgency_score: float | None = None,
+        p2_threshold: int = 2,
+        p1_threshold: int = 3,
+        p0_threshold: int = 5,
+    ) -> FoldResult:
         with self._connect() as conn, conn.cursor() as cur:
             is_new = self._upsert_case_citizen(cur, case_id, citizen_hash)
-            cur.execute("SELECT unique_reporter_count, base_priority FROM master_cases WHERE case_id = %s", (case_id,))
+            cur.execute(
+                """
+                SELECT unique_reporter_count, base_priority, priority_score, urgency, urgency_score,
+                       daily_urgency_escalation, daily_urgency_increment, escalation_reason,
+                       sla_hours, escalation_level
+                FROM master_cases WHERE case_id = %s
+                """,
+                (case_id,),
+            )
             row = cur.fetchone()
             if not row:
                 raise KeyError(f"Master case {case_id} not found")
-            unique_count = int(row["unique_reporter_count"]) + (1 if is_new else 0)
-            new_prio = compute_priority_score(float(row["base_priority"]), unique_count, alpha=alpha, cap=cap)
+
+            old_urgency = str(row["urgency"])
+            old_score = float(row["urgency_score"] or URGENCY_DEFAULT_SCORE.get(old_urgency, 45.0))
+            old_sla = int(row["sla_hours"])
+            old_count = int(row["unique_reporter_count"])
+            old_prio = float(row["priority_score"])
+            esc_level = int(row["escalation_level"])
+            daily_esc = bool(row["daily_urgency_escalation"])
+            daily_inc = float(row["daily_urgency_increment"] or 0.0)
+            esc_reason = row["escalation_reason"]
+
+            if not is_new:
+                return FoldResult(
+                    unique_reporter_count=old_count,
+                    priority_score=old_prio,
+                    urgency=old_urgency,
+                    urgency_score=round(min(100.0, old_score), 2),
+                    sla_hours=old_sla,
+                    is_new_citizen=False,
+                    urgency_escalated=False,
+                    escalation_level=esc_level,
+                    daily_urgency_escalation=daily_esc,
+                    daily_urgency_increment=daily_inc,
+                    escalation_reason=esc_reason,
+                )
+
+            unique_count = old_count + 1
+            merged_urgency = max_urgency(old_urgency, incoming_urgency)
+            corroborated_urgency = compute_escalated_urgency(
+                merged_urgency,
+                unique_count,
+                p2_threshold=p2_threshold,
+                p1_threshold=p1_threshold,
+                p0_threshold=p0_threshold,
+            )
+            candidate_score = max(old_score + 5.0, float(incoming_urgency_score or 0.0), URGENCY_MIN_SCORE.get(corroborated_urgency, 1.0))
+            new_score = min(100.0, round(candidate_score, 2))
+            new_urgency = max_urgency(corroborated_urgency, score_to_urgency_tier(new_score))
+            urgency_escalated = (
+                URGENCY_RANK.get(new_urgency, 0) > URGENCY_RANK.get(old_urgency, 0)
+                or new_score > old_score
+            )
+            base_prio = max(float(row["base_priority"]), URGENCY_BASE_PRIORITY.get(new_urgency, 2.0))
+            new_prio = compute_priority_score(base_prio, unique_count, alpha=alpha, cap=cap)
+            new_sla = min(old_sla, URGENCY_SLA_CAP.get(new_urgency, old_sla))
+
             cur.execute(
                 """
                 UPDATE master_cases
-                SET unique_reporter_count = %s, priority_score = %s, updated_at = NOW()
+                SET unique_reporter_count = %s, base_priority = %s, priority_score = %s,
+                    urgency = %s, urgency_score = %s, sla_hours = %s, updated_at = NOW()
                 WHERE case_id = %s
                 """,
-                (unique_count, new_prio, case_id),
+                (unique_count, base_prio, new_prio, new_urgency, new_score, new_sla, case_id),
             )
-            return unique_count, new_prio
+            return FoldResult(
+                unique_reporter_count=unique_count,
+                priority_score=new_prio,
+                urgency=new_urgency,
+                urgency_score=new_score,
+                sla_hours=new_sla,
+                is_new_citizen=True,
+                urgency_escalated=urgency_escalated,
+                escalation_level=esc_level,
+                daily_urgency_escalation=daily_esc,
+                daily_urgency_increment=daily_inc,
+                escalation_reason=esc_reason,
+            )
 
     def reopen_fake_closure(
         self,
@@ -217,27 +301,74 @@ class PostgresCaseRepository:
         reason: str,
         alpha: float,
         cap: float,
-    ) -> tuple[int, float, int]:
+        incoming_urgency: str | None = None,
+        incoming_urgency_score: float | None = None,
+        p2_threshold: int = 2,
+        p1_threshold: int = 3,
+        p0_threshold: int = 5,
+    ) -> FoldResult:
         with self._connect() as conn, conn.cursor() as cur:
             is_new = self._upsert_case_citizen(cur, case_id, citizen_hash)
             cur.execute(
-                "SELECT unique_reporter_count, base_priority, escalation_level, department, service FROM master_cases WHERE case_id = %s",
+                """
+                SELECT unique_reporter_count, base_priority, priority_score, urgency, urgency_score,
+                       daily_urgency_escalation, daily_urgency_increment, escalation_reason,
+                       sla_hours, escalation_level, department, service
+                FROM master_cases WHERE case_id = %s
+                """,
                 (case_id,),
             )
             row = cur.fetchone()
             if not row:
                 raise KeyError(f"Master case {case_id} not found")
-            unique_count = int(row["unique_reporter_count"]) + (1 if is_new else 0)
-            new_prio = compute_priority_score(float(row["base_priority"]), unique_count, alpha=alpha, cap=cap)
+
+            old_urgency = str(row["urgency"])
+            old_score = float(row["urgency_score"] or URGENCY_DEFAULT_SCORE.get(old_urgency, 45.0))
+            old_sla = int(row["sla_hours"])
+            old_count = int(row["unique_reporter_count"])
             new_esc = max(2, int(row["escalation_level"]))
+            daily_esc = bool(row["daily_urgency_escalation"])
+            daily_inc = float(row["daily_urgency_increment"] or 0.0)
+            esc_reason = row["escalation_reason"]
+
+            if is_new:
+                unique_count = old_count + 1
+                merged_urgency = max_urgency(old_urgency, incoming_urgency)
+                corroborated_urgency = compute_escalated_urgency(
+                    merged_urgency,
+                    unique_count,
+                    p2_threshold=p2_threshold,
+                    p1_threshold=p1_threshold,
+                    p0_threshold=p0_threshold,
+                )
+                candidate_score = max(old_score + 5.0, float(incoming_urgency_score or 0.0), URGENCY_MIN_SCORE.get(corroborated_urgency, 1.0))
+                new_score = min(100.0, round(candidate_score, 2))
+                new_urgency = max_urgency(corroborated_urgency, score_to_urgency_tier(new_score))
+                urgency_escalated = (
+                    URGENCY_RANK.get(new_urgency, 0) > URGENCY_RANK.get(old_urgency, 0)
+                    or new_score > old_score
+                )
+                base_prio = max(float(row["base_priority"]), URGENCY_BASE_PRIORITY.get(new_urgency, 2.0))
+                new_prio = compute_priority_score(base_prio, unique_count, alpha=alpha, cap=cap)
+                new_sla = min(old_sla, URGENCY_SLA_CAP.get(new_urgency, old_sla), 12)
+            else:
+                unique_count = old_count
+                new_urgency = old_urgency
+                new_score = round(min(100.0, old_score), 2)
+                urgency_escalated = False
+                base_prio = float(row["base_priority"])
+                new_prio = float(row["priority_score"])
+                new_sla = min(old_sla, 12)
+
             cur.execute(
                 """
                 UPDATE master_cases
                 SET status = 'REOPENED_L2', escalation_level = %s, unique_reporter_count = %s,
-                    priority_score = %s, closed_at = NULL, updated_at = NOW()
+                    base_priority = %s, priority_score = %s, urgency = %s, urgency_score = %s, sla_hours = %s,
+                    aging_anchor_at = NOW(), work_started_at = NULL, closed_at = NULL, updated_at = NOW()
                 WHERE case_id = %s
                 """,
-                (new_esc, unique_count, new_prio, case_id),
+                (new_esc, unique_count, base_prio, new_prio, new_urgency, new_score, new_sla, case_id),
             )
             event_id = f"DMA-{uuid.uuid4().hex[:10].upper()}"
             cur.execute(
@@ -252,7 +383,19 @@ class PostgresCaseRepository:
                     json.dumps({"citizen_hash": citizen_hash, "reason": reason, "escalation_level": new_esc}),
                 ),
             )
-            return unique_count, new_prio, new_esc
+            return FoldResult(
+                unique_reporter_count=unique_count,
+                priority_score=new_prio,
+                urgency=new_urgency,
+                urgency_score=new_score,
+                sla_hours=new_sla,
+                is_new_citizen=is_new,
+                urgency_escalated=urgency_escalated,
+                escalation_level=new_esc,
+                daily_urgency_escalation=daily_esc,
+                daily_urgency_increment=daily_inc,
+                escalation_reason=esc_reason,
+            )
 
     def create_master_case(
         self,
@@ -266,20 +409,28 @@ class PostgresCaseRepository:
         lat: float | None,
         lon: float | None,
         embedding: list[float],
+        urgency_score: float | None = None,
+        daily_urgency_escalation: bool = False,
+        daily_urgency_increment: float = 0.0,
+        escalation_reason: str | None = None,
         metadata: dict[str, Any] | None = None,
-    ) -> tuple[str, int, float]:
+    ) -> tuple[str, int, float, float]:
         case_id = f"JS-{uuid.uuid4().hex[:10].upper()}"
-        base_prio = _URGENCY_BASE_PRIORITY.get(urgency, 2.0)
+        score = min(100.0, max(1.0, round(float(urgency_score if urgency_score is not None else URGENCY_DEFAULT_SCORE.get(urgency, 45.0)), 2)))
+        eff_urgency = max_urgency(urgency, score_to_urgency_tier(score))
+        base_prio = URGENCY_BASE_PRIORITY.get(eff_urgency, 2.0)
+        inc = round(float(daily_urgency_increment if daily_urgency_escalation else 0.0), 2)
         vec_str = _vec_literal(embedding)
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO master_cases (
-                    case_id, department, service, issue_summary, urgency, sla_hours,
-                    ward_or_gp, geom, lat, lon, embedding, unique_reporter_count,
+                    case_id, department, service, issue_summary, urgency, urgency_score,
+                    daily_urgency_escalation, daily_urgency_increment, escalation_reason,
+                    sla_hours, ward_or_gp, geom, lat, lon, embedding, unique_reporter_count,
                     base_priority, priority_score, metadata_json
                 ) VALUES (
-                    %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                     CASE WHEN %s IS NOT NULL AND %s IS NOT NULL
                          THEN ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography
                          ELSE NULL END,
@@ -291,7 +442,11 @@ class PostgresCaseRepository:
                     department,
                     service,
                     issue_summary,
-                    urgency,
+                    eff_urgency,
+                    score,
+                    daily_urgency_escalation,
+                    inc,
+                    escalation_reason,
                     sla_hours,
                     ward_or_gp,
                     lon,
@@ -307,7 +462,7 @@ class PostgresCaseRepository:
                 ),
             )
             self._upsert_case_citizen(cur, case_id, citizen_hash)
-        return case_id, 1, base_prio
+        return case_id, 1, base_prio, score
 
     def update_case_status(
         self,
@@ -316,25 +471,53 @@ class PostgresCaseRepository:
         operator_id: str,
         notes: str | None = None,
     ) -> dict[str, Any] | None:
+        now = datetime.now(timezone.utc)
         with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE master_cases
-                SET status = %s,
-                    closed_at = CASE WHEN %s = 'CLOSED' THEN NOW() ELSE NULL END,
-                    updated_at = NOW()
-                WHERE case_id = %s
-                """,
-                (status, status, case_id),
-            )
-            if cur.rowcount == 0:
+            cur.execute("SELECT * FROM master_cases WHERE case_id = %s", (case_id,))
+            row = cur.fetchone()
+            if not row:
                 return None
+
+            stored_score = float(row["urgency_score"] or URGENCY_DEFAULT_SCORE.get(str(row["urgency"]), 45.0))
+            eff_score, eff_urgency, _, _ = compute_effective_aging(
+                stored_score=stored_score,
+                stored_urgency=str(row["urgency"]),
+                status=str(row["status"]),
+                daily_escalation=bool(row["daily_urgency_escalation"]),
+                daily_increment=float(row["daily_urgency_increment"] or 0.0),
+                aging_anchor_at=row.get("aging_anchor_at") or row.get("created_at"),
+                now=now,
+            )
+
+            if status in ("IN_PROGRESS", "CLOSED"):
+                cur.execute(
+                    """
+                    UPDATE master_cases
+                    SET status = %s, urgency = %s, urgency_score = %s,
+                        work_started_at = COALESCE(work_started_at, NOW()),
+                        closed_at = CASE WHEN %s = 'CLOSED' THEN NOW() ELSE NULL END,
+                        updated_at = NOW()
+                    WHERE case_id = %s
+                    """,
+                    (status, eff_urgency, eff_score, status, case_id),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE master_cases
+                    SET status = %s, urgency = %s, urgency_score = %s,
+                        work_started_at = NULL, aging_anchor_at = NOW(),
+                        closed_at = NULL, updated_at = NOW()
+                    WHERE case_id = %s
+                    """,
+                    (status, eff_urgency, eff_score, case_id),
+                )
         self.append_audit_ledger(
             thread_id=f"official-{operator_id}",
             case_id=case_id,
             node_name="OFFICIAL_PORTAL",
             action=f"STATUS_UPDATED_{status}",
-            details={"operator_id": operator_id, "notes": notes},
+            details={"operator_id": operator_id, "notes": notes, "urgency_score": eff_score},
         )
         return self.get_case(case_id)
 
@@ -451,20 +634,60 @@ class PostgresCaseRepository:
                 )
             return [dict(r) for r in cur.fetchall()]
 
-    def get_case(self, case_id: str) -> dict[str, Any] | None:
+    def _row_to_case(self, row: dict[str, Any], as_of: datetime | None = None) -> dict[str, Any]:
+        item = dict(row)
+        stored_urgency = str(item.get("urgency") or "P2")
+        stored_score = float(item.get("urgency_score") if item.get("urgency_score") is not None else URGENCY_DEFAULT_SCORE.get(stored_urgency, 45.0))
+        daily_esc = bool(item.get("daily_urgency_escalation"))
+        daily_inc = float(item.get("daily_urgency_increment") or 0.0)
+        anchor = item.get("aging_anchor_at") or item.get("created_at")
+        eff_score, eff_urgency, days_unseen, daily_added = compute_effective_aging(
+            stored_score=stored_score,
+            stored_urgency=stored_urgency,
+            status=str(item.get("status") or "OPEN"),
+            daily_escalation=daily_esc,
+            daily_increment=daily_inc,
+            aging_anchor_at=anchor,
+            now=as_of,
+        )
+        item["urgency"] = eff_urgency
+        item["urgency_rank"] = URGENCY_RANK.get(eff_urgency, 0)
+        item["urgency_score"] = eff_score
+        item["base_urgency_score"] = round(stored_score, 2)
+        item["daily_urgency_escalation"] = daily_esc
+        item["daily_urgency_increment"] = daily_inc
+        item["days_unseen"] = days_unseen
+        item["daily_urgency_added"] = daily_added
+        return item
+
+    def get_case(self, case_id: str, as_of: datetime | None = None) -> dict[str, Any] | None:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT * FROM master_cases WHERE case_id = %s", (case_id,))
             row = cur.fetchone()
-            return dict(row) if row else None
+            return self._row_to_case(row, as_of=as_of) if row else None
 
-    def list_cases(self, limit: int = 100) -> list[dict[str, Any]]:
+    def list_cases(self, limit: int = 100, as_of: datetime | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT * FROM master_cases ORDER BY priority_score DESC, updated_at DESC LIMIT %s", (limit,))
-            return [dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT * FROM master_cases")
+            items = [self._row_to_case(r, as_of=as_of) for r in cur.fetchall()]
+            items.sort(
+                key=lambda c: (
+                    c["urgency_score"],
+                    c["urgency_rank"],
+                    c["priority_score"],
+                    c["unique_reporter_count"],
+                    c["updated_at"],
+                ),
+                reverse=True,
+            )
+            sliced = items[:limit]
+            for idx, item in enumerate(sliced):
+                item["rank"] = idx + 1
+            return sliced
 
     def list_p0_incidents(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT * FROM p0_incidents ORDER BY updated_at DESC LIMIT %s", (limit,))
+            cur.execute("SELECT * FROM p0_incidents ORDER BY report_count DESC, updated_at DESC LIMIT %s", (limit,))
             return [dict(r) for r in cur.fetchall()]
 
     def list_dm_audit_feed(self, limit: int = 100) -> list[dict[str, Any]]:

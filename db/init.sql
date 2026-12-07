@@ -8,6 +8,10 @@ CREATE TABLE IF NOT EXISTS master_cases (
     service TEXT NOT NULL,
     issue_summary TEXT NOT NULL,
     urgency TEXT NOT NULL,
+    urgency_score DOUBLE PRECISION NOT NULL DEFAULT 45.0,
+    daily_urgency_escalation BOOLEAN NOT NULL DEFAULT FALSE,
+    daily_urgency_increment DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    escalation_reason TEXT,
     sla_hours INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'OPEN', -- OPEN, IN_PROGRESS, CLOSED, REOPENED_L2
     escalation_level INTEGER NOT NULL DEFAULT 0, -- 0=L0, 1=L1, 2=L2
@@ -21,6 +25,8 @@ CREATE TABLE IF NOT EXISTS master_cases (
     priority_score DOUBLE PRECISION NOT NULL DEFAULT 1.0,
     assigned_queue TEXT,
     metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    aging_anchor_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    work_started_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     closed_at TIMESTAMPTZ

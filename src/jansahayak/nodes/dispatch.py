@@ -149,10 +149,17 @@ def make_dispatch_analytics_node(repo: CaseRepository):
                 f"with DM Audit notification. Queue: {queue_name} (SLA {sla_hours}h)."
             )
         elif state.get("case_action") == "FOLD":
-            msg = (
-                f"Grievance {ticket_id} merged into active Master Case {case_id} "
-                f"({unique_count} citizens corroborated). Queue: {queue_name} (SLA {sla_hours}h)."
-            )
+            if state.get("corroborated_new_citizen") is False:
+                msg = (
+                    f"Your repeat report has been linked to active Master Case {case_id} "
+                    f"({unique_count} unique citizens corroborated; priority unchanged for repeat submission). "
+                    f"Queue: {queue_name} (Urgency {routing.get('urgency')}, SLA {sla_hours}h)."
+                )
+            else:
+                msg = (
+                    f"Grievance {ticket_id} merged into active Master Case {case_id} "
+                    f"({unique_count} unique citizens corroborated). Queue: {queue_name} (Urgency {routing.get('urgency')}, SLA {sla_hours}h)."
+                )
         else:
             msg = (
                 f"Grievance {ticket_id} registered as Master Case {case_id}. "
@@ -165,6 +172,10 @@ def make_dispatch_analytics_node(repo: CaseRepository):
             master_case_id=case_id,
             queue_name=queue_name,
             is_p0_emergency=is_p0,
+            urgency=routing.get("urgency") or "P2",
+            urgency_score=float(routing.get("urgency_score") or 45.0),
+            daily_urgency_escalation=bool(routing.get("daily_urgency_escalation", False)),
+            daily_urgency_increment=float(routing.get("daily_urgency_increment") or 0.0),
             escalation_level=esc_level,
             citizen_message=msg,
             emergency_112_warning=is_p0,
@@ -175,6 +186,10 @@ def make_dispatch_analytics_node(repo: CaseRepository):
                 "department": routing.get("department"),
                 "service": routing.get("service"),
                 "urgency": routing.get("urgency"),
+                "urgency_score": routing.get("urgency_score"),
+                "daily_urgency_escalation": routing.get("daily_urgency_escalation", False),
+                "daily_urgency_increment": routing.get("daily_urgency_increment", 0.0),
+                "escalation_reason": routing.get("escalation_reason"),
                 "policy_tags": routing.get("policy_tags", []),
                 "case_action": state.get("case_action"),
             },

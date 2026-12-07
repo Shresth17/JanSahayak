@@ -1,0 +1,448 @@
+{
+  "scenario": "Conflict / low-confidence -> HITL queue -> operator decision",
+  "initial_response": {
+    "thread_id": "THR-758E7264498B",
+    "status": "INTERRUPTED_ACTIVE_CLARIFICATION",
+    "pending_interrupt": {
+      "interrupt_type": "ACTIVE_CLARIFICATION",
+      "thread_id": "THR-758E7264498B",
+      "prompt": "Your photo's GPS differs from your pinned location. Which location should we use?",
+      "missing_slots": [],
+      "unresolved_conflicts": [
+        {
+          "conflict_type": "location_exif_mismatch",
+          "description": "Photo EXIF GPS is 5034m away from reported pin/GPS.",
+          "severity": "medium",
+          "resolved": false
+        }
+      ]
+    },
+    "master_case_id": null,
+    "case_action": null,
+    "is_p0_emergency": false,
+    "escalation_level": 0,
+    "unique_reporter_count": 0,
+    "priority_score": 0.0,
+    "triage_output": null,
+    "modality_conflicts": [
+      {
+        "conflict_type": "location_exif_mismatch",
+        "description": "Photo EXIF GPS is 5034m away from reported pin/GPS.",
+        "severity": "medium",
+        "resolved": false
+      }
+    ],
+    "routing_decision": null,
+    "dispatch_result": null,
+    "audit_log": [
+      {
+        "node": "privacy_router",
+        "turn": 1,
+        "delta_only": false,
+        "active_modalities": [
+          "vision",
+          "text"
+        ],
+        "citizen_hash_prefix": "05287b92882f"
+      },
+      {
+        "node": "vision_agent",
+        "turn": 1,
+        "hazard_score": 0.0,
+        "has_exif": true
+      },
+      {
+        "node": "text_normalizer",
+        "turn": 1,
+        "language": "en",
+        "pii_redacted": 0
+      },
+      {
+        "node": "cross_modal_fusion",
+        "hazard_score": 0.2,
+        "conflicts": 1,
+        "missing_slots": []
+      }
+    ]
+  },
+  "post_clarify_response": {
+    "thread_id": "THR-758E7264498B",
+    "status": "INTERRUPTED_HITL_OPERATOR",
+    "pending_interrupt": {
+      "interrupt_type": "HITL_OPERATOR",
+      "thread_id": "THR-758E7264498B",
+      "master_case_id": "JS-E23784E00E",
+      "case_action": "NEW_CASE",
+      "triage_output": {
+        "service": "garbage_collection",
+        "department": "Solid Waste & Sanitation",
+        "urgency": "P1",
+        "sla_hours": 24,
+        "confidence": 0.9,
+        "jurisdiction_clear": true,
+        "ward_or_gp": "Ward-9",
+        "issue_summary": "Garbage pile overflowing near temple.",
+        "rationale": "The issue involves an overflowing garbage pile, which poses a sanitation risk and requires prompt attention. The urgency is rated as P1 due to the potential health hazards associated with unmanaged waste."
+      },
+      "modality_conflicts": [
+        {
+          "conflict_type": "location_exif_mismatch",
+          "description": "Photo EXIF GPS is 5034m away from reported pin/GPS.",
+          "severity": "medium",
+          "resolved": false
+        }
+      ],
+      "canonical": {
+        "merged_description": "Garbage pile overflowing near temple",
+        "detected_languages": [
+          "en"
+        ],
+        "primary_issue_hint": "garbage_collection",
+        "location": {
+          "lat": 28.65,
+          "lon": 77.24,
+          "accuracy_m": null,
+          "source": "device_gps"
+        },
+        "exif_location": {
+          "lat": 28.6138889,
+          "lon": 77.2088889,
+          "accuracy_m": null,
+          "source": "exif"
+        },
+        "ward_or_gp": "Ward-9",
+        "landmark": "Near Temple",
+        "hazard_score": 0.2,
+        "hazard_category": null,
+        "modality_conflicts": [
+          {
+            "conflict_type": "location_exif_mismatch",
+            "description": "Photo EXIF GPS is 5034m away from reported pin/GPS.",
+            "severity": "medium",
+            "resolved": false
+          }
+        ],
+        "missing_slots": [],
+        "has_valid_location": true
+      }
+    },
+    "master_case_id": "JS-E23784E00E",
+    "case_action": "NEW_CASE",
+    "is_p0_emergency": false,
+    "escalation_level": 0,
+    "unique_reporter_count": 1,
+    "priority_score": 5.0,
+    "triage_output": {
+      "service": "garbage_collection",
+      "department": "Solid Waste & Sanitation",
+      "urgency": "P1",
+      "sla_hours": 24,
+      "confidence": 0.9,
+      "jurisdiction_clear": true,
+      "ward_or_gp": "Ward-9",
+      "issue_summary": "Garbage pile overflowing near temple.",
+      "rationale": "The issue involves an overflowing garbage pile, which poses a sanitation risk and requires prompt attention. The urgency is rated as P1 due to the potential health hazards associated with unmanaged waste."
+    },
+    "modality_conflicts": [
+      {
+        "conflict_type": "location_exif_mismatch",
+        "description": "Photo EXIF GPS is 5034m away from reported pin/GPS.",
+        "severity": "medium",
+        "resolved": false
+      }
+    ],
+    "routing_decision": null,
+    "dispatch_result": null,
+    "audit_log": [
+      {
+        "node": "privacy_router",
+        "turn": 1,
+        "delta_only": false,
+        "active_modalities": [
+          "vision",
+          "text"
+        ],
+        "citizen_hash_prefix": "05287b92882f"
+      },
+      {
+        "node": "vision_agent",
+        "turn": 1,
+        "hazard_score": 0.0,
+        "has_exif": true
+      },
+      {
+        "node": "text_normalizer",
+        "turn": 1,
+        "language": "en",
+        "pii_redacted": 0
+      },
+      {
+        "node": "cross_modal_fusion",
+        "hazard_score": 0.2,
+        "conflicts": 1,
+        "missing_slots": []
+      },
+      {
+        "node": "active_clarification",
+        "prompt": "Your photo's GPS differs from your pinned location. Which location should we use?"
+      },
+      {
+        "node": "privacy_router",
+        "turn": 2,
+        "delta_only": true,
+        "active_modalities": [],
+        "citizen_hash_prefix": "05287b92882f"
+      },
+      {
+        "node": "cross_modal_fusion",
+        "hazard_score": 0.2,
+        "conflicts": 1,
+        "missing_slots": []
+      },
+      {
+        "node": "semantic_triage",
+        "valid": true,
+        "attempt": 0,
+        "department": "Solid Waste & Sanitation",
+        "service": "garbage_collection",
+        "confidence": 0.9
+      },
+      {
+        "node": "geo_semantic_radar",
+        "match_status": "NO_MATCH",
+        "similarity": 0.0,
+        "matched_case_id": null,
+        "used_gps": true,
+        "radius_m": 300.0
+      },
+      {
+        "node": "create_case",
+        "master_case_id": "JS-E23784E00E"
+      }
+    ]
+  },
+  "hitl_queue_response": {
+    "count": 1,
+    "items": [
+      {
+        "thread_id": "THR-758E7264498B",
+        "interrupt_type": "HITL_OPERATOR",
+        "interrupt": {
+          "interrupt_type": "HITL_OPERATOR",
+          "thread_id": "THR-758E7264498B",
+          "master_case_id": "JS-E23784E00E",
+          "case_action": "NEW_CASE",
+          "triage_output": {
+            "service": "garbage_collection",
+            "department": "Solid Waste & Sanitation",
+            "urgency": "P1",
+            "sla_hours": 24,
+            "confidence": 0.9,
+            "jurisdiction_clear": true,
+            "ward_or_gp": "Ward-9",
+            "issue_summary": "Garbage pile overflowing near temple.",
+            "rationale": "The issue involves an overflowing garbage pile, which poses a sanitation risk and requires prompt attention. The urgency is rated as P1 due to the potential health hazards associated with unmanaged waste."
+          },
+          "modality_conflicts": [
+            {
+              "conflict_type": "location_exif_mismatch",
+              "description": "Photo EXIF GPS is 5034m away from reported pin/GPS.",
+              "severity": "medium",
+              "resolved": false
+            }
+          ],
+          "canonical": {
+            "merged_description": "Garbage pile overflowing near temple",
+            "detected_languages": [
+              "en"
+            ],
+            "primary_issue_hint": "garbage_collection",
+            "location": {
+              "lat": 28.65,
+              "lon": 77.24,
+              "accuracy_m": null,
+              "source": "device_gps"
+            },
+            "exif_location": {
+              "lat": 28.6138889,
+              "lon": 77.2088889,
+              "accuracy_m": null,
+              "source": "exif"
+            },
+            "ward_or_gp": "Ward-9",
+            "landmark": "Near Temple",
+            "hazard_score": 0.2,
+            "hazard_category": null,
+            "modality_conflicts": [
+              {
+                "conflict_type": "location_exif_mismatch",
+                "description": "Photo EXIF GPS is 5034m away from reported pin/GPS.",
+                "severity": "medium",
+                "resolved": false
+              }
+            ],
+            "missing_slots": [],
+            "has_valid_location": true
+          }
+        },
+        "master_case_id": "JS-E23784E00E"
+      }
+    ]
+  },
+  "hitl_resolve_response": {
+    "thread_id": "THR-758E7264498B",
+    "status": "TICKETED",
+    "pending_interrupt": null,
+    "master_case_id": "JS-E23784E00E",
+    "case_action": "NEW_CASE",
+    "is_p0_emergency": false,
+    "escalation_level": 0,
+    "unique_reporter_count": 1,
+    "priority_score": 5.0,
+    "triage_output": {
+      "service": "garbage_collection",
+      "department": "Solid Waste & Sanitation",
+      "urgency": "P1",
+      "sla_hours": 24,
+      "confidence": 0.9,
+      "jurisdiction_clear": true,
+      "ward_or_gp": "Ward-9",
+      "issue_summary": "Garbage pile overflowing near temple.",
+      "rationale": "The issue involves an overflowing garbage pile, which poses a sanitation risk and requires prompt attention. The urgency is rated as P1 due to the potential health hazards associated with unmanaged waste."
+    },
+    "modality_conflicts": [
+      {
+        "conflict_type": "location_exif_mismatch",
+        "description": "Photo EXIF GPS is 5034m away from reported pin/GPS.",
+        "severity": "medium",
+        "resolved": true
+      }
+    ],
+    "routing_decision": {
+      "queue_name": "QUEUE_SWM_SANITATION",
+      "department": "Solid Waste & Sanitation",
+      "service": "garbage_collection",
+      "urgency": "P1",
+      "sla_hours": 24,
+      "is_p0_emergency": false,
+      "escalation_level": 0,
+      "policy_tags": [
+        "HITL_OPERATOR_CONFIRMED",
+        "HUMAN_VERIFIED",
+        "NEW_MASTER_CASE"
+      ],
+      "master_case_id": "JS-E23784E00E"
+    },
+    "dispatch_result": {
+      "dispatch_id": "DSP-C75A2C2558",
+      "ticket_id": "TKT-F04C7C64",
+      "master_case_id": "JS-E23784E00E",
+      "queue_name": "QUEUE_SWM_SANITATION",
+      "is_p0_emergency": false,
+      "escalation_level": 0,
+      "citizen_message": "Grievance TKT-F04C7C64 registered as Master Case JS-E23784E00E. Assigned to QUEUE_SWM_SANITATION with SLA 24h.",
+      "emergency_112_warning": false,
+      "unique_reporter_count": 1,
+      "priority_score": 5.0,
+      "dashboard_updated": true,
+      "metadata": {
+        "department": "Solid Waste & Sanitation",
+        "service": "garbage_collection",
+        "urgency": "P1",
+        "policy_tags": [
+          "HITL_OPERATOR_CONFIRMED",
+          "HUMAN_VERIFIED",
+          "NEW_MASTER_CASE"
+        ],
+        "case_action": "NEW_CASE"
+      }
+    },
+    "audit_log": [
+      {
+        "node": "privacy_router",
+        "turn": 1,
+        "delta_only": false,
+        "active_modalities": [
+          "vision",
+          "text"
+        ],
+        "citizen_hash_prefix": "05287b92882f"
+      },
+      {
+        "node": "vision_agent",
+        "turn": 1,
+        "hazard_score": 0.0,
+        "has_exif": true
+      },
+      {
+        "node": "text_normalizer",
+        "turn": 1,
+        "language": "en",
+        "pii_redacted": 0
+      },
+      {
+        "node": "cross_modal_fusion",
+        "hazard_score": 0.2,
+        "conflicts": 1,
+        "missing_slots": []
+      },
+      {
+        "node": "active_clarification",
+        "prompt": "Your photo's GPS differs from your pinned location. Which location should we use?"
+      },
+      {
+        "node": "privacy_router",
+        "turn": 2,
+        "delta_only": true,
+        "active_modalities": [],
+        "citizen_hash_prefix": "05287b92882f"
+      },
+      {
+        "node": "cross_modal_fusion",
+        "hazard_score": 0.2,
+        "conflicts": 1,
+        "missing_slots": []
+      },
+      {
+        "node": "semantic_triage",
+        "valid": true,
+        "attempt": 0,
+        "department": "Solid Waste & Sanitation",
+        "service": "garbage_collection",
+        "confidence": 0.9
+      },
+      {
+        "node": "geo_semantic_radar",
+        "match_status": "NO_MATCH",
+        "similarity": 0.0,
+        "matched_case_id": null,
+        "used_gps": true,
+        "radius_m": 300.0
+      },
+      {
+        "node": "create_case",
+        "master_case_id": "JS-E23784E00E"
+      },
+      {
+        "node": "hitl_operator",
+        "action": "confirm",
+        "operator_id": "officer-1"
+      },
+      {
+        "node": "rules_engine",
+        "queue_name": "QUEUE_SWM_SANITATION",
+        "sla_hours": 24,
+        "policy_tags": [
+          "HITL_OPERATOR_CONFIRMED",
+          "HUMAN_VERIFIED",
+          "NEW_MASTER_CASE"
+        ]
+      },
+      {
+        "node": "dispatch_analytics",
+        "dispatch_id": "DSP-C75A2C2558",
+        "ticket_id": "TKT-F04C7C64"
+      }
+    ]
+  }
+}

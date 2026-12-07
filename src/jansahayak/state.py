@@ -54,6 +54,14 @@ class AgentState(TypedDict, total=False):
     unique_reporter_count: int
     priority_score: float
     escalation_level: int
+    master_urgency: str | None
+    master_urgency_score: float | None
+    master_sla_hours: int | None
+    daily_urgency_escalation: bool
+    daily_urgency_increment: float
+    escalation_reason: str | None
+    corroborated_new_citizen: bool
+    urgency_escalated: bool
 
     # Node 5: HITL Operator Interrupt
     hitl_resolution: dict[str, Any] | None

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from jansahayak.schemas.payload import GeoLocation
 
 
@@ -62,6 +62,10 @@ class TriageOutput(BaseModel):
     service: str = Field(..., min_length=2, max_length=120)
     department: str = Field(..., min_length=2, max_length=120)
     urgency: UrgencyLevel
+    urgency_score: float = Field(..., ge=1.0, le=100.0)
+    daily_urgency_escalation: bool = False
+    daily_urgency_increment: float = Field(default=0.0, ge=0.0, le=25.0)
+    escalation_reason: str | None = Field(default=None, max_length=300)
     sla_hours: int = Field(..., ge=1, le=720)
     confidence: float = Field(..., ge=0.0, le=1.0)
     jurisdiction_clear: bool = True
@@ -76,6 +80,14 @@ class TriageOutput(BaseModel):
         if not cleaned:
             raise ValueError("must not be empty")
         return cleaned
+
+    @model_validator(mode="after")
+    def validate_daily_escalation(self) -> "TriageOutput":
+        if not self.daily_urgency_escalation and self.daily_urgency_increment != 0.0:
+            raise ValueError("daily_urgency_increment must be 0 when daily_urgency_escalation is false")
+        if self.daily_urgency_escalation and self.daily_urgency_increment <= 0.0:
+            raise ValueError("daily_urgency_increment must be > 0 when daily_urgency_escalation is true")
+        return self
 
 
 class GeoMatchResult(BaseModel):
@@ -97,6 +109,10 @@ class RoutingDecision(BaseModel):
     department: str
     service: str
     urgency: UrgencyLevel
+    urgency_score: float = Field(default=45.0, ge=1.0, le=100.0)
+    daily_urgency_escalation: bool = False
+    daily_urgency_increment: float = Field(default=0.0, ge=0.0, le=25.0)
+    escalation_reason: str | None = None
     sla_hours: int
     is_p0_emergency: bool = False
     escalation_level: int = Field(default=0, ge=0, le=3)
@@ -112,6 +128,10 @@ class DispatchReceipt(BaseModel):
     master_case_id: str
     queue_name: str
     is_p0_emergency: bool
+    urgency: UrgencyLevel = "P2"
+    urgency_score: float = Field(default=45.0, ge=1.0, le=100.0)
+    daily_urgency_escalation: bool = False
+    daily_urgency_increment: float = Field(default=0.0, ge=0.0, le=25.0)
     escalation_level: int
     citizen_message: str
     emergency_112_warning: bool = False

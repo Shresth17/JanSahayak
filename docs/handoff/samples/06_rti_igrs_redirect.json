@@ -1,0 +1,127 @@
+{
+  "scenario": "RTI / IGRS non-grievance submission",
+  "status_tag": "NOT IMPLEMENTED (no IGRS/RTI pre-filter; falls through to general triage)",
+  "request": {
+    "payload": {
+      "citizen_id": "test-user-006",
+      "channel": "user_portal",
+      "text": "RTI Application: Please provide the annual budget expenditure details of Ward 4 for FY 2025-26.",
+      "ward_or_gp": "Ward-4"
+    }
+  },
+  "response_status": 200,
+  "response_body": {
+    "thread_id": "THR-21F67F91E6EF",
+    "status": "TICKETED",
+    "pending_interrupt": null,
+    "master_case_id": "JS-AEC1B62F26",
+    "case_action": "NEW_CASE",
+    "is_p0_emergency": false,
+    "escalation_level": 0,
+    "unique_reporter_count": 1,
+    "priority_score": 1.0,
+    "triage_output": {
+      "service": "general_civic_complaint",
+      "department": "General Municipal Grievance",
+      "urgency": "P3",
+      "sla_hours": 72,
+      "confidence": 0.85,
+      "jurisdiction_clear": true,
+      "ward_or_gp": "Ward-4",
+      "issue_summary": "Request for annual budget expenditure details of Ward 4 for FY 2025-26.",
+      "rationale": "The request pertains to municipal budget information, which falls under general civic complaints and inquiries. It is relevant to the specified ward, and the urgency is classified as P3 due to the nature of the request."
+    },
+    "modality_conflicts": [],
+    "routing_decision": {
+      "queue_name": "QUEUE_GENERAL_HELPDESK",
+      "department": "General Municipal Grievance",
+      "service": "general_civic_complaint",
+      "urgency": "P3",
+      "sla_hours": 72,
+      "is_p0_emergency": false,
+      "escalation_level": 0,
+      "policy_tags": [
+        "NEW_MASTER_CASE"
+      ],
+      "master_case_id": "JS-AEC1B62F26"
+    },
+    "dispatch_result": {
+      "dispatch_id": "DSP-2288E95502",
+      "ticket_id": "TKT-3DD86CFA",
+      "master_case_id": "JS-AEC1B62F26",
+      "queue_name": "QUEUE_GENERAL_HELPDESK",
+      "is_p0_emergency": false,
+      "escalation_level": 0,
+      "citizen_message": "Grievance TKT-3DD86CFA registered as Master Case JS-AEC1B62F26. Assigned to QUEUE_GENERAL_HELPDESK with SLA 72h.",
+      "emergency_112_warning": false,
+      "unique_reporter_count": 1,
+      "priority_score": 1.0,
+      "dashboard_updated": true,
+      "metadata": {
+        "department": "General Municipal Grievance",
+        "service": "general_civic_complaint",
+        "urgency": "P3",
+        "policy_tags": [
+          "NEW_MASTER_CASE"
+        ],
+        "case_action": "NEW_CASE"
+      }
+    },
+    "audit_log": [
+      {
+        "node": "privacy_router",
+        "turn": 1,
+        "delta_only": false,
+        "active_modalities": [
+          "text"
+        ],
+        "citizen_hash_prefix": "cb0afccab384"
+      },
+      {
+        "node": "text_normalizer",
+        "turn": 1,
+        "language": "en",
+        "pii_redacted": 0
+      },
+      {
+        "node": "cross_modal_fusion",
+        "hazard_score": 0.0,
+        "conflicts": 0,
+        "missing_slots": []
+      },
+      {
+        "node": "semantic_triage",
+        "valid": true,
+        "attempt": 0,
+        "department": "General Municipal Grievance",
+        "service": "general_civic_complaint",
+        "confidence": 0.85
+      },
+      {
+        "node": "geo_semantic_radar",
+        "match_status": "NO_MATCH",
+        "similarity": 0.0,
+        "matched_case_id": null,
+        "used_gps": false,
+        "radius_m": 350.0
+      },
+      {
+        "node": "create_case",
+        "master_case_id": "JS-AEC1B62F26"
+      },
+      {
+        "node": "rules_engine",
+        "queue_name": "QUEUE_GENERAL_HELPDESK",
+        "sla_hours": 72,
+        "policy_tags": [
+          "NEW_MASTER_CASE"
+        ]
+      },
+      {
+        "node": "dispatch_analytics",
+        "dispatch_id": "DSP-2288E95502",
+        "ticket_id": "TKT-3DD86CFA"
+      }
+    ]
+  }
+}

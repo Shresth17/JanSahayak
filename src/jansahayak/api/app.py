@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
 
@@ -162,14 +163,32 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/api/v1/official/cases")
-    def list_cases(limit: int = 100) -> dict:
-        cases = svc.repo.list_cases(limit=limit)
+    def list_cases(
+        limit: int = 100,
+        department: str | None = None,
+        status: str | None = None,
+        simulate_days: int = 0,
+    ) -> dict:
+        as_of = datetime.now(timezone.utc) + timedelta(days=simulate_days) if simulate_days > 0 else None
+        cases = svc.repo.list_cases(
+            limit=max(limit, 500) if (department or status) else limit,
+            as_of=as_of,
+        )
+        if department:
+            cases = [c for c in cases if str(c.get("department", "")).lower() == department.strip().lower()]
+        if status:
+            cases = [c for c in cases if str(c.get("status", "")).upper() == status.strip().upper()]
+        if department or status:
+            cases = cases[:limit]
+            for idx, item in enumerate(cases):
+                item["rank"] = idx + 1
         p0s = svc.repo.list_p0_incidents(limit=limit)
         return {"cases": cases, "p0_incidents": p0s}
 
     @app.get("/api/v1/official/cases/{case_id}")
-    def get_case(case_id: str) -> dict:
-        case = svc.repo.get_case(case_id)
+    def get_case(case_id: str, simulate_days: int = 0) -> dict:
+        as_of = datetime.now(timezone.utc) + timedelta(days=simulate_days) if simulate_days > 0 else None
+        case = svc.repo.get_case(case_id, as_of=as_of)
         if not case:
             raise HTTPException(status_code=404, detail=f"Case {case_id} not found")
         return case

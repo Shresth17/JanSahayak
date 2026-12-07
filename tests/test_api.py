@@ -62,10 +62,24 @@ def test_portal_endpoints_and_multipart_upload(build_test_service) -> None:
     assert status_resp.status_code == 200
     assert status_resp.json()["master_case_id"] == case_id
 
-    # 4. Official lists cases, closes case, and checks dashboard & audit feed
+    # 4. Official lists cases (ranked by urgency descending + optional department filter), closes case, and checks dashboard
     cases_resp = client.get("/api/v1/official/cases")
     assert cases_resp.status_code == 200
-    assert len(cases_resp.json()["cases"]) == 2
+    cases = cases_resp.json()["cases"]
+    assert len(cases) == 2
+    assert cases[0]["rank"] == 1
+    assert cases[0]["urgency_rank"] >= cases[1]["urgency_rank"]
+    assert 0.0 < cases[0]["urgency_score"] <= 100.0
+    assert cases[0]["urgency_score"] >= cases[1]["urgency_score"]
+
+    sim_resp = client.get("/api/v1/official/cases?simulate_days=3")
+    assert sim_resp.status_code == 200
+    assert len(sim_resp.json()["cases"]) == 2
+
+    elec_only = client.get("/api/v1/official/cases?department=Electricity+%26+Streetlighting")
+    assert elec_only.status_code == 200
+    assert len(elec_only.json()["cases"]) == 1
+    assert elec_only.json()["cases"][0]["department"] == "Electricity & Streetlighting"
 
     close_resp = client.post(
         f"/api/v1/official/cases/{case_id}/status",

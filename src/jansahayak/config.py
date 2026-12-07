@@ -84,9 +84,12 @@ class Settings(BaseSettings):
     max_clarify_turns: int = 1
     max_json_retries: int = 2
 
-    # Priority Boost Parameters (Fold to Active Master Case)
+    # Priority Boost & Urgency Escalation Parameters (Fold to Active Master Case)
     priority_boost_alpha: float = 1.5
     priority_boost_cap: float = 5.0
+    corroboration_p2_threshold: int = 2
+    corroboration_p1_threshold: int = 3
+    corroboration_p0_threshold: int = 5
 
 
 @lru_cache(maxsize=1)

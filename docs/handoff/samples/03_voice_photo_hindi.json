@@ -1,0 +1,91 @@
+{
+  "scenario": "Voice + photo multipart upload (Hindi hint + EXIF JPEG + WAV)",
+  "latency_s": 144.427,
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/citizen/grievances/upload",
+    "form_fields": {
+      "citizen_id": "test-user-003",
+      "channel": "user_portal",
+      "text": "Paani ki pipeline toot gayi hai Ward 6 main road par",
+      "ward_or_gp": "Ward-6",
+      "language_hint": "hi"
+    },
+    "files": [
+      "audio_file=sample.wav (1s silent PCM)",
+      "media_files=photo.jpg (64x64 JPEG with EXIF GPS)"
+    ]
+  },
+  "response_status": 200,
+  "response_body": {
+    "thread_id": "THR-78ADC8C6D6FA",
+    "status": "INTERRUPTED_ACTIVE_CLARIFICATION",
+    "pending_interrupt": {
+      "interrupt_type": "ACTIVE_CLARIFICATION",
+      "thread_id": "THR-78ADC8C6D6FA",
+      "prompt": "Your uploaded photo and text seem to describe different issues. Please clarify which issue needs action.",
+      "missing_slots": [],
+      "unresolved_conflicts": [
+        {
+          "conflict_type": "issue_mismatch",
+          "description": "Modalities indicate differing issues: ['null', 'water_pipeline_leak']",
+          "severity": "high",
+          "resolved": false
+        }
+      ]
+    },
+    "master_case_id": null,
+    "case_action": null,
+    "is_p0_emergency": false,
+    "escalation_level": 0,
+    "unique_reporter_count": 0,
+    "priority_score": 0.0,
+    "triage_output": null,
+    "modality_conflicts": [
+      {
+        "conflict_type": "issue_mismatch",
+        "description": "Modalities indicate differing issues: ['null', 'water_pipeline_leak']",
+        "severity": "high",
+        "resolved": false
+      }
+    ],
+    "routing_decision": null,
+    "dispatch_result": null,
+    "audit_log": [
+      {
+        "node": "privacy_router",
+        "turn": 1,
+        "delta_only": false,
+        "active_modalities": [
+          "audio",
+          "vision",
+          "text"
+        ],
+        "citizen_hash_prefix": "526da7d3a3d0"
+      },
+      {
+        "node": "audio_agent",
+        "turn": 1,
+        "language": "hi"
+      },
+      {
+        "node": "vision_agent",
+        "turn": 1,
+        "hazard_score": 0.0,
+        "has_exif": true
+      },
+      {
+        "node": "text_normalizer",
+        "turn": 1,
+        "language": "hi",
+        "pii_redacted": 0
+      },
+      {
+        "node": "cross_modal_fusion",
+        "hazard_score": 0.45,
+        "conflicts": 1,
+        "missing_slots": []
+      }
+    ]
+  }
+}

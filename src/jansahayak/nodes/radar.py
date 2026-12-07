@@ -81,25 +81,42 @@ def make_fold_case_node(settings: Settings, repo: CaseRepository):
         match = state.get("radar_match") or {}
         case_id = str(match["matched_case_id"])
         citizen_hash = str(state.get("citizen_hash"))
-        unique_count, priority = repo.fold_to_master_case(
+        triage = state.get("triage_output") or {}
+        res = repo.fold_to_master_case(
             case_id=case_id,
             citizen_hash=citizen_hash,
             alpha=settings.priority_boost_alpha,
             cap=settings.priority_boost_cap,
+            incoming_urgency=triage.get("urgency"),
+            incoming_urgency_score=triage.get("urgency_score"),
+            p2_threshold=settings.corroboration_p2_threshold,
+            p1_threshold=settings.corroboration_p1_threshold,
+            p0_threshold=settings.corroboration_p0_threshold,
         )
-        existing = repo.get_case(case_id) or {}
         return {
             "case_action": "FOLD",
             "master_case_id": case_id,
-            "unique_reporter_count": unique_count,
-            "priority_score": priority,
-            "escalation_level": int(existing.get("escalation_level") or 0),
+            "unique_reporter_count": res.unique_reporter_count,
+            "priority_score": res.priority_score,
+            "escalation_level": res.escalation_level,
+            "master_urgency": res.urgency,
+            "master_urgency_score": res.urgency_score,
+            "master_sla_hours": res.sla_hours,
+            "daily_urgency_escalation": res.daily_urgency_escalation,
+            "daily_urgency_increment": res.daily_urgency_increment,
+            "escalation_reason": res.escalation_reason,
+            "corroborated_new_citizen": res.is_new_citizen,
+            "urgency_escalated": res.urgency_escalated,
             "audit_log": [
                 {
                     "node": "fold_case",
                     "master_case_id": case_id,
-                    "unique_reporter_count": unique_count,
-                    "priority_score": priority,
+                    "unique_reporter_count": res.unique_reporter_count,
+                    "priority_score": res.priority_score,
+                    "urgency": res.urgency,
+                    "urgency_score": res.urgency_score,
+                    "is_new_citizen": res.is_new_citizen,
+                    "urgency_escalated": res.urgency_escalated,
                 }
             ],
         }
@@ -115,24 +132,40 @@ def make_fake_closure_node(settings: Settings, repo: CaseRepository):
         case_id = str(match["matched_case_id"])
         citizen_hash = str(state.get("citizen_hash"))
         triage = state.get("triage_output") or {}
-        unique_count, priority, esc_level = repo.reopen_fake_closure(
+        res = repo.reopen_fake_closure(
             case_id=case_id,
             citizen_hash=citizen_hash,
             reason=str(triage.get("issue_summary") or "Recurrent citizen report within 30d of closure"),
             alpha=settings.priority_boost_alpha,
             cap=settings.priority_boost_cap,
+            incoming_urgency=triage.get("urgency"),
+            incoming_urgency_score=triage.get("urgency_score"),
+            p2_threshold=settings.corroboration_p2_threshold,
+            p1_threshold=settings.corroboration_p1_threshold,
+            p0_threshold=settings.corroboration_p0_threshold,
         )
         return {
             "case_action": "FAKE_CLOSURE",
             "master_case_id": case_id,
-            "unique_reporter_count": unique_count,
-            "priority_score": priority,
-            "escalation_level": esc_level,
+            "unique_reporter_count": res.unique_reporter_count,
+            "priority_score": res.priority_score,
+            "escalation_level": res.escalation_level,
+            "master_urgency": res.urgency,
+            "master_urgency_score": res.urgency_score,
+            "master_sla_hours": res.sla_hours,
+            "daily_urgency_escalation": res.daily_urgency_escalation,
+            "daily_urgency_increment": res.daily_urgency_increment,
+            "escalation_reason": res.escalation_reason,
+            "corroborated_new_citizen": res.is_new_citizen,
+            "urgency_escalated": res.urgency_escalated,
             "audit_log": [
                 {
                     "node": "fake_closure",
                     "master_case_id": case_id,
-                    "escalation_level": esc_level,
+                    "escalation_level": res.escalation_level,
+                    "urgency": res.urgency,
+                    "urgency_score": res.urgency_score,
+                    "is_new_citizen": res.is_new_citizen,
                     "dm_audit_notified": True,
                 }
             ],
@@ -152,7 +185,7 @@ def make_create_case_node(repo: CaseRepository):
         lon = float(loc["lon"]) if loc else None
         ward = triage.get("ward_or_gp") or canonical.get("ward_or_gp")
 
-        case_id, unique_count, priority = repo.create_master_case(
+        case_id, unique_count, priority, stored_score = repo.create_master_case(
             citizen_hash=str(state.get("citizen_hash")),
             department=str(triage["department"]),
             service=str(triage["service"]),
@@ -163,6 +196,10 @@ def make_create_case_node(repo: CaseRepository):
             lat=lat,
             lon=lon,
             embedding=list(state.get("embedding") or []),
+            urgency_score=triage.get("urgency_score"),
+            daily_urgency_escalation=bool(triage.get("daily_urgency_escalation", False)),
+            daily_urgency_increment=float(triage.get("daily_urgency_increment") or 0.0),
+            escalation_reason=triage.get("escalation_reason"),
             metadata={
                 "landmark": canonical.get("landmark"),
                 "languages": canonical.get("detected_languages"),
@@ -175,7 +212,15 @@ def make_create_case_node(repo: CaseRepository):
             "unique_reporter_count": unique_count,
             "priority_score": priority,
             "escalation_level": 0,
-            "audit_log": [{"node": "create_case", "master_case_id": case_id}],
+            "master_urgency": str(triage["urgency"]),
+            "master_urgency_score": stored_score,
+            "master_sla_hours": int(triage["sla_hours"]),
+            "daily_urgency_escalation": bool(triage.get("daily_urgency_escalation", False)),
+            "daily_urgency_increment": float(triage.get("daily_urgency_increment") or 0.0),
+            "escalation_reason": triage.get("escalation_reason"),
+            "corroborated_new_citizen": True,
+            "urgency_escalated": False,
+            "audit_log": [{"node": "create_case", "master_case_id": case_id, "urgency_score": stored_score}],
         }
 
     return create_case

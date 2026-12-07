@@ -1,0 +1,134 @@
+{
+  "scenario": "Duplicate of active open master case -> FOLD",
+  "expected_folded_case_id": "JS-2E27BD5FA6",
+  "request": {
+    "payload": {
+      "citizen_id": "test-user-007",
+      "channel": "user_portal",
+      "text": "Trash and waste overflowing near Ward 4 Gandhi Chowk",
+      "location": {
+        "lat": 28.614,
+        "lon": 77.2091,
+        "source": "device_gps"
+      },
+      "ward_or_gp": "Ward-4"
+    }
+  },
+  "response_status": 200,
+  "response_body": {
+    "thread_id": "THR-943F7D74171E",
+    "status": "TICKETED",
+    "pending_interrupt": null,
+    "master_case_id": "JS-2E27BD5FA6",
+    "case_action": "FOLD",
+    "is_p0_emergency": false,
+    "escalation_level": 0,
+    "unique_reporter_count": 2,
+    "priority_score": 6.0397,
+    "triage_output": {
+      "service": "garbage_collection",
+      "department": "Solid Waste & Sanitation",
+      "urgency": "P1",
+      "sla_hours": 24,
+      "confidence": 0.9,
+      "jurisdiction_clear": true,
+      "ward_or_gp": "Ward-4",
+      "issue_summary": "Trash and waste overflowing near Ward 4 Gandhi Chowk.",
+      "rationale": "The issue pertains to garbage collection, which falls under the Solid Waste & Sanitation department. The overflowing trash indicates a need for immediate attention to maintain cleanliness and public health in the area."
+    },
+    "modality_conflicts": [],
+    "routing_decision": {
+      "queue_name": "QUEUE_SWM_SANITATION",
+      "department": "Solid Waste & Sanitation",
+      "service": "garbage_collection",
+      "urgency": "P1",
+      "sla_hours": 24,
+      "is_p0_emergency": false,
+      "escalation_level": 0,
+      "policy_tags": [
+        "FOLDED_TO_MASTER_CASE"
+      ],
+      "master_case_id": "JS-2E27BD5FA6"
+    },
+    "dispatch_result": {
+      "dispatch_id": "DSP-EC8363D95F",
+      "ticket_id": "TKT-F9F5B14C",
+      "master_case_id": "JS-2E27BD5FA6",
+      "queue_name": "QUEUE_SWM_SANITATION",
+      "is_p0_emergency": false,
+      "escalation_level": 0,
+      "citizen_message": "Grievance TKT-F9F5B14C merged into active Master Case JS-2E27BD5FA6 (2 citizens corroborated). Queue: QUEUE_SWM_SANITATION (SLA 24h).",
+      "emergency_112_warning": false,
+      "unique_reporter_count": 2,
+      "priority_score": 6.0397,
+      "dashboard_updated": true,
+      "metadata": {
+        "department": "Solid Waste & Sanitation",
+        "service": "garbage_collection",
+        "urgency": "P1",
+        "policy_tags": [
+          "FOLDED_TO_MASTER_CASE"
+        ],
+        "case_action": "FOLD"
+      }
+    },
+    "audit_log": [
+      {
+        "node": "privacy_router",
+        "turn": 1,
+        "delta_only": false,
+        "active_modalities": [
+          "text"
+        ],
+        "citizen_hash_prefix": "195f03bab385"
+      },
+      {
+        "node": "text_normalizer",
+        "turn": 1,
+        "language": "en",
+        "pii_redacted": 0
+      },
+      {
+        "node": "cross_modal_fusion",
+        "hazard_score": 0.2,
+        "conflicts": 0,
+        "missing_slots": []
+      },
+      {
+        "node": "semantic_triage",
+        "valid": true,
+        "attempt": 0,
+        "department": "Solid Waste & Sanitation",
+        "service": "garbage_collection",
+        "confidence": 0.9
+      },
+      {
+        "node": "geo_semantic_radar",
+        "match_status": "ACTIVE_MATCH",
+        "similarity": 0.9546,
+        "matched_case_id": "JS-2E27BD5FA6",
+        "used_gps": true,
+        "radius_m": 300.0
+      },
+      {
+        "node": "fold_case",
+        "master_case_id": "JS-2E27BD5FA6",
+        "unique_reporter_count": 2,
+        "priority_score": 6.0397
+      },
+      {
+        "node": "rules_engine",
+        "queue_name": "QUEUE_SWM_SANITATION",
+        "sla_hours": 24,
+        "policy_tags": [
+          "FOLDED_TO_MASTER_CASE"
+        ]
+      },
+      {
+        "node": "dispatch_analytics",
+        "dispatch_id": "DSP-EC8363D95F",
+        "ticket_id": "TKT-F9F5B14C"
+      }
+    ]
+  }
+}

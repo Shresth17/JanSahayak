@@ -1,0 +1,198 @@
+{
+  "scenario": "Health, citizen thread status, official cases list/detail, and dashboard",
+  "health": {
+    "status": "ok",
+    "llm_provider": "openai_compatible",
+    "embedding_provider": "sentence_transformers",
+    "audio_provider": "whisper_hf",
+    "db_backend": "sqlite",
+    "langsmith_enabled": false,
+    "langsmith_project": "jansahayak-civic-agent"
+  },
+  "citizen_thread_status": {
+    "thread_id": "THR-2454D392B2AB",
+    "status": "TICKETED",
+    "pending_interrupt": null,
+    "master_case_id": "JS-E508DEC774",
+    "case_action": "NEW_CASE",
+    "is_p0_emergency": false,
+    "escalation_level": 0,
+    "unique_reporter_count": 1,
+    "priority_score": 2.0,
+    "triage_output": {
+      "service": "streetlight_repair",
+      "department": "Electricity & Streetlighting",
+      "urgency": "P2",
+      "sla_hours": 48,
+      "confidence": 0.9,
+      "jurisdiction_clear": true,
+      "ward_or_gp": "Ward-9",
+      "issue_summary": "Streetlight broken near Sector 9 park.",
+      "rationale": "The issue pertains to a broken streetlight, which falls under the Electricity & Streetlighting department's service for streetlight repair. The urgency is rated as P2 due to the potential safety concerns associated with inadequate lighting in public areas."
+    },
+    "modality_conflicts": [],
+    "routing_decision": {
+      "queue_name": "QUEUE_ELEC_STREETLIGHT",
+      "department": "Electricity & Streetlighting",
+      "service": "streetlight_repair",
+      "urgency": "P2",
+      "sla_hours": 48,
+      "is_p0_emergency": false,
+      "escalation_level": 0,
+      "policy_tags": [
+        "NEW_MASTER_CASE"
+      ],
+      "master_case_id": "JS-E508DEC774"
+    },
+    "dispatch_result": {
+      "dispatch_id": "DSP-F557EE01BA",
+      "ticket_id": "TKT-C8725A76",
+      "master_case_id": "JS-E508DEC774",
+      "queue_name": "QUEUE_ELEC_STREETLIGHT",
+      "is_p0_emergency": false,
+      "escalation_level": 0,
+      "citizen_message": "Grievance TKT-C8725A76 registered as Master Case JS-E508DEC774. Assigned to QUEUE_ELEC_STREETLIGHT with SLA 48h.",
+      "emergency_112_warning": false,
+      "unique_reporter_count": 1,
+      "priority_score": 2.0,
+      "dashboard_updated": true,
+      "metadata": {
+        "department": "Electricity & Streetlighting",
+        "service": "streetlight_repair",
+        "urgency": "P2",
+        "policy_tags": [
+          "NEW_MASTER_CASE"
+        ],
+        "case_action": "NEW_CASE"
+      }
+    },
+    "audit_log": [
+      {
+        "node": "privacy_router",
+        "turn": 1,
+        "delta_only": false,
+        "active_modalities": [
+          "text"
+        ],
+        "citizen_hash_prefix": "8bc89490d333"
+      },
+      {
+        "node": "text_normalizer",
+        "turn": 1,
+        "language": "en",
+        "pii_redacted": 0
+      },
+      {
+        "node": "cross_modal_fusion",
+        "hazard_score": 0.25,
+        "conflicts": 0,
+        "missing_slots": []
+      },
+      {
+        "node": "semantic_triage",
+        "valid": true,
+        "attempt": 0,
+        "department": "Electricity & Streetlighting",
+        "service": "streetlight_repair",
+        "confidence": 0.9
+      },
+      {
+        "node": "geo_semantic_radar",
+        "match_status": "NO_MATCH",
+        "similarity": 0.0,
+        "matched_case_id": null,
+        "used_gps": true,
+        "radius_m": 150.0
+      },
+      {
+        "node": "create_case",
+        "master_case_id": "JS-E508DEC774"
+      },
+      {
+        "node": "rules_engine",
+        "queue_name": "QUEUE_ELEC_STREETLIGHT",
+        "sla_hours": 48,
+        "policy_tags": [
+          "NEW_MASTER_CASE"
+        ]
+      },
+      {
+        "node": "dispatch_analytics",
+        "dispatch_id": "DSP-F557EE01BA",
+        "ticket_id": "TKT-C8725A76"
+      }
+    ]
+  },
+  "official_cases": {
+    "cases": [
+      {
+        "case_id": "JS-E508DEC774",
+        "department": "Electricity & Streetlighting",
+        "service": "streetlight_repair",
+        "issue_summary": "Streetlight broken near Sector 9 park.",
+        "urgency": "P2",
+        "sla_hours": 48,
+        "status": "OPEN",
+        "escalation_level": 0,
+        "ward_or_gp": "Ward-9",
+        "lat": 28.6139,
+        "lon": 77.209,
+        "unique_reporter_count": 1,
+        "base_priority": 2.0,
+        "priority_score": 2.0,
+        "assigned_queue": "QUEUE_ELEC_STREETLIGHT",
+        "metadata": {
+          "landmark": null,
+          "languages": [
+            "en"
+          ],
+          "channel": "user_portal"
+        },
+        "created_at": "2026-12-07T06:04:23.823272+00:00",
+        "updated_at": "2026-12-07T06:04:23.844283+00:00",
+        "closed_at": null
+      }
+    ],
+    "p0_incidents": []
+  },
+  "official_case_detail": {
+    "case_id": "JS-E508DEC774",
+    "department": "Electricity & Streetlighting",
+    "service": "streetlight_repair",
+    "issue_summary": "Streetlight broken near Sector 9 park.",
+    "urgency": "P2",
+    "sla_hours": 48,
+    "status": "OPEN",
+    "escalation_level": 0,
+    "ward_or_gp": "Ward-9",
+    "lat": 28.6139,
+    "lon": 77.209,
+    "unique_reporter_count": 1,
+    "base_priority": 2.0,
+    "priority_score": 2.0,
+    "assigned_queue": "QUEUE_ELEC_STREETLIGHT",
+    "metadata": {
+      "landmark": null,
+      "languages": [
+        "en"
+      ],
+      "channel": "user_portal"
+    },
+    "created_at": "2026-12-07T06:04:23.823272+00:00",
+    "updated_at": "2026-12-07T06:04:23.844283+00:00",
+    "closed_at": null
+  },
+  "official_dashboard": {
+    "total_master_cases": 1,
+    "active_master_cases": 1,
+    "reopened_l2_cases": 0,
+    "p0_incidents": 0,
+    "total_dispatches": 1,
+    "by_department": {
+      "Electricity & Streetlighting": 1
+    },
+    "by_urgency": {
+      "P2": 1
+    }
+  }
+}

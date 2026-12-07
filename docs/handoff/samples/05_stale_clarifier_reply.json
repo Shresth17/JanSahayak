@@ -1,0 +1,22 @@
+{
+  "scenario": "Stale/duplicate clarifier reply on already-ticketed thread",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/citizen/grievances/THR-80C116A246FC/clarify",
+    "body": {
+      "reply": {
+        "location": {
+          "lat": 28.63,
+          "lon": 77.22,
+          "source": "user_pin"
+        },
+        "ward_or_gp": "Ward-7",
+        "landmark": "Railway Crossing Gate"
+      }
+    }
+  },
+  "response_status": 409,
+  "response_body": {
+    "detail": "Thread THR-80C116A246FC is not awaiting ACTIVE_CLARIFICATION (status=TICKETED)"
+  }
+}

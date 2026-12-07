@@ -1,0 +1,13 @@
+{
+  "scenario": "Login (first-time/repeat/wrong/rate-limit)",
+  "status_tag": "NOT IMPLEMENTED",
+  "request": {
+    "method": "POST",
+    "path": "/api/auth/login"
+  },
+  "response_status": 404,
+  "response_body": {
+    "detail": "Not Found"
+  },
+  "note": "No authentication, session, or rate-limit endpoints exist in src/jansahayak/api/app.py."
+}

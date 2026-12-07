@@ -1,0 +1,13 @@
+{
+  "scenario": "Cartridge switch & portal-config endpoint",
+  "status_tag": "NOT IMPLEMENTED",
+  "request": {
+    "method": "GET",
+    "path": "/api/portal-config"
+  },
+  "response_status": 404,
+  "response_body": {
+    "detail": "Not Found"
+  },
+  "note": "No cartridge system or /api/portal-config endpoint exists; ontology is hardcoded in src/jansahayak/rules/ontology.py."
+}

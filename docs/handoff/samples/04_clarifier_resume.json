@@ -1,0 +1,204 @@
+{
+  "scenario": "Missing location -> clarifier interrupt -> citizen reply -> receipt",
+  "turn_1_request": {
+    "payload": {
+      "citizen_id": "test-user-004",
+      "channel": "user_portal",
+      "text": "Deep pothole near railway crossing causing accidents"
+    }
+  },
+  "turn_1_status": 200,
+  "turn_1_response": {
+    "thread_id": "THR-80C116A246FC",
+    "status": "INTERRUPTED_ACTIVE_CLARIFICATION",
+    "pending_interrupt": {
+      "interrupt_type": "ACTIVE_CLARIFICATION",
+      "thread_id": "THR-80C116A246FC",
+      "prompt": "Please share your GPS location pin or Ward/Gram Panchayat name so we can route this to the right office.",
+      "missing_slots": [
+        "location_or_ward"
+      ],
+      "unresolved_conflicts": []
+    },
+    "master_case_id": null,
+    "case_action": null,
+    "is_p0_emergency": false,
+    "escalation_level": 0,
+    "unique_reporter_count": 0,
+    "priority_score": 0.0,
+    "triage_output": null,
+    "modality_conflicts": [],
+    "routing_decision": null,
+    "dispatch_result": null,
+    "audit_log": [
+      {
+        "node": "privacy_router",
+        "turn": 1,
+        "delta_only": false,
+        "active_modalities": [
+          "text"
+        ],
+        "citizen_hash_prefix": "301afe53992a"
+      },
+      {
+        "node": "text_normalizer",
+        "turn": 1,
+        "language": "en",
+        "pii_redacted": 0
+      },
+      {
+        "node": "cross_modal_fusion",
+        "hazard_score": 0.35,
+        "conflicts": 0,
+        "missing_slots": [
+          "location_or_ward"
+        ]
+      }
+    ]
+  },
+  "turn_2_request": {
+    "reply": {
+      "location": {
+        "lat": 28.63,
+        "lon": 77.22,
+        "source": "user_pin"
+      },
+      "ward_or_gp": "Ward-7",
+      "landmark": "Railway Crossing Gate"
+    }
+  },
+  "turn_2_status": 200,
+  "turn_2_response": {
+    "thread_id": "THR-80C116A246FC",
+    "status": "TICKETED",
+    "pending_interrupt": null,
+    "master_case_id": "JS-D17E3B7C32",
+    "case_action": "NEW_CASE",
+    "is_p0_emergency": false,
+    "escalation_level": 0,
+    "unique_reporter_count": 1,
+    "priority_score": 5.0,
+    "triage_output": {
+      "service": "pothole_repair",
+      "department": "Public Works & Roads",
+      "urgency": "P1",
+      "sla_hours": 72,
+      "confidence": 0.85,
+      "jurisdiction_clear": true,
+      "ward_or_gp": "Ward-7",
+      "issue_summary": "Deep pothole near railway crossing causing accidents.",
+      "rationale": "The presence of a deep pothole near a railway crossing poses a significant risk to vehicles and pedestrians, leading to potential accidents. This issue requires prompt attention to ensure public safety."
+    },
+    "modality_conflicts": [],
+    "routing_decision": {
+      "queue_name": "QUEUE_PWD_ROADS",
+      "department": "Public Works & Roads",
+      "service": "pothole_repair",
+      "urgency": "P1",
+      "sla_hours": 24,
+      "is_p0_emergency": false,
+      "escalation_level": 0,
+      "policy_tags": [
+        "NEW_MASTER_CASE"
+      ],
+      "master_case_id": "JS-D17E3B7C32"
+    },
+    "dispatch_result": {
+      "dispatch_id": "DSP-D86FF60897",
+      "ticket_id": "TKT-F4AEDC2A",
+      "master_case_id": "JS-D17E3B7C32",
+      "queue_name": "QUEUE_PWD_ROADS",
+      "is_p0_emergency": false,
+      "escalation_level": 0,
+      "citizen_message": "Grievance TKT-F4AEDC2A registered as Master Case JS-D17E3B7C32. Assigned to QUEUE_PWD_ROADS with SLA 24h.",
+      "emergency_112_warning": false,
+      "unique_reporter_count": 1,
+      "priority_score": 5.0,
+      "dashboard_updated": true,
+      "metadata": {
+        "department": "Public Works & Roads",
+        "service": "pothole_repair",
+        "urgency": "P1",
+        "policy_tags": [
+          "NEW_MASTER_CASE"
+        ],
+        "case_action": "NEW_CASE"
+      }
+    },
+    "audit_log": [
+      {
+        "node": "privacy_router",
+        "turn": 1,
+        "delta_only": false,
+        "active_modalities": [
+          "text"
+        ],
+        "citizen_hash_prefix": "301afe53992a"
+      },
+      {
+        "node": "text_normalizer",
+        "turn": 1,
+        "language": "en",
+        "pii_redacted": 0
+      },
+      {
+        "node": "cross_modal_fusion",
+        "hazard_score": 0.35,
+        "conflicts": 0,
+        "missing_slots": [
+          "location_or_ward"
+        ]
+      },
+      {
+        "node": "active_clarification",
+        "prompt": "Please share your GPS location pin or Ward/Gram Panchayat name so we can route this to the right office."
+      },
+      {
+        "node": "privacy_router",
+        "turn": 2,
+        "delta_only": true,
+        "active_modalities": [],
+        "citizen_hash_prefix": "301afe53992a"
+      },
+      {
+        "node": "cross_modal_fusion",
+        "hazard_score": 0.35,
+        "conflicts": 0,
+        "missing_slots": []
+      },
+      {
+        "node": "semantic_triage",
+        "valid": true,
+        "attempt": 0,
+        "department": "Public Works & Roads",
+        "service": "pothole_repair",
+        "confidence": 0.85
+      },
+      {
+        "node": "geo_semantic_radar",
+        "match_status": "NO_MATCH",
+        "similarity": 0.0,
+        "matched_case_id": null,
+        "used_gps": true,
+        "radius_m": 250.0
+      },
+      {
+        "node": "create_case",
+        "master_case_id": "JS-D17E3B7C32"
+      },
+      {
+        "node": "rules_engine",
+        "queue_name": "QUEUE_PWD_ROADS",
+        "sla_hours": 24,
+        "policy_tags": [
+          "NEW_MASTER_CASE"
+        ]
+      },
+      {
+        "node": "dispatch_analytics",
+        "dispatch_id": "DSP-D86FF60897",
+        "ticket_id": "TKT-F4AEDC2A"
+      }
+    ]
+  }
+}
