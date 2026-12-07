@@ -1,0 +1,28 @@
+# OS & Editor
+.DS_Store
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Frontend (Next.js / Node)
+node_modules/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+playwright-report/
+test-results/
+
+# Backend (Python)
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+dist/
+build/
+*.egg-info/
+.venv/
+venv/
