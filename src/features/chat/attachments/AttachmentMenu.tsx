@@ -5,6 +5,7 @@ import { Plus } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { PortalConfig } from "@/core/api/schemas";
 import { Button } from "@/shared/ui/Button";
+import { CameraCaptureModal } from "./CameraCaptureModal";
 import { ensureDefaultAttachmentPluginsRegistered } from "./imagePlugin";
 import {
   getEnabledAttachmentPlugins,
@@ -28,10 +29,34 @@ export function AttachmentMenu({
   const t = useTranslations();
   const [open, setOpen] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  const [cameraOpen, setCameraOpen] = React.useState(false);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const cameraResolverRef = React.useRef<((file: File | null) => void) | null>(null);
 
   ensureDefaultAttachmentPluginsRegistered();
   const plugins = React.useMemo(() => getEnabledAttachmentPlugins(config), [config]);
+
+  const openCameraModal = React.useCallback((): Promise<File | null> => {
+    return new Promise((resolve) => {
+      cameraResolverRef.current = resolve;
+      setCameraOpen(true);
+    });
+  }, []);
+
+  const settleCameraModal = React.useCallback((file: File | null) => {
+    setCameraOpen(false);
+    const resolve = cameraResolverRef.current;
+    cameraResolverRef.current = null;
+    resolve?.(file);
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      const resolve = cameraResolverRef.current;
+      cameraResolverRef.current = null;
+      resolve?.(null);
+    };
+  }, []);
 
   React.useEffect(() => {
     if (!open) return;
@@ -63,6 +88,7 @@ export function AttachmentMenu({
         config,
         existingCountForPlugin: existingForPlugin,
         totalImageCount,
+        captureFromCamera: openCameraModal,
       });
       if (acquired.length === 0) return;
 
@@ -125,6 +151,12 @@ export function AttachmentMenu({
           })}
         </div>
       ) : null}
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        onCapture={(file) => settleCameraModal(file)}
+        onClose={() => settleCameraModal(null)}
+      />
     </div>
   );
 }

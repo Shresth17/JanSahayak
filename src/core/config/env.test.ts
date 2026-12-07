@@ -32,7 +32,7 @@ describe("evaluateDemoGuard", () => {
     expect(allowed.forceDemoBanner).toBe(true);
   });
 
-  it("allows clean production configuration when BACKEND_MODE=http and AUTH_MODE=otp", () => {
+  it("allows clean production configuration when BACKEND_MODE=http or agent and AUTH_MODE=otp", () => {
     const clean = evaluateDemoGuard({
       NODE_ENV: "production",
       BACKEND_MODE: "http",
@@ -42,5 +42,14 @@ describe("evaluateDemoGuard", () => {
     expect(clean.isBlockedInProd).toBe(false);
     expect(clean.isDemoMode).toBe(false);
     expect(clean.forceDemoBanner).toBe(false);
+
+    const cleanAgent = evaluateDemoGuard({
+      NODE_ENV: "production",
+      BACKEND_MODE: "agent",
+      AUTH_MODE: "otp",
+      API_BASE_URL: "https://sit-excluding-respect-cayman.trycloudflare.com",
+    });
+    expect(cleanAgent.backendMode).toBe("agent");
+    expect(cleanAgent.isBlockedInProd).toBe(false);
   });
 });

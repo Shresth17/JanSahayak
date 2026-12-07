@@ -33,28 +33,41 @@ function pickFilesViaInput(options: {
     if (options.capture) {
       input.setAttribute("capture", options.capture);
     }
+    input.style.position = "fixed";
+    input.style.left = "-9999px";
+    input.style.opacity = "0";
+    input.setAttribute("aria-hidden", "true");
+    document.body.appendChild(input);
 
     let settled = false;
+    let focusTimer: ReturnType<typeof setTimeout> | null = null;
     const finish = (files: File[]) => {
       if (settled) return;
       settled = true;
+      if (focusTimer) clearTimeout(focusTimer);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      input.remove();
       resolve(files);
+    };
+
+    const onFocus = () => {
+      focusTimer = setTimeout(() => {
+        if (!settled && (!input.files || input.files.length === 0)) {
+          finish([]);
+        }
+      }, 600);
+    };
+
+    const onBlur = () => {
+      window.addEventListener("focus", onFocus, { once: true });
     };
 
     input.onchange = () => {
       finish(Array.from(input.files ?? []));
     };
-    window.addEventListener(
-      "focus",
-      () => {
-        setTimeout(() => {
-          if (!settled && (!input.files || input.files.length === 0)) {
-            finish([]);
-          }
-        }, 400);
-      },
-      { once: true },
-    );
+    input.addEventListener("cancel", () => finish([]), { once: true });
+    window.addEventListener("blur", onBlur, { once: true });
 
     input.click();
   });
@@ -115,11 +128,17 @@ function createImagePlugin(params: {
       const remaining = Math.max(0, ctx.config.uploadLimits.maxImages - ctx.totalImageCount);
       if (remaining === 0) return [];
 
-      const picked = await pickFilesViaInput({
-        accept: ["image/jpeg", "image/png", "image/webp", "image/*"],
-        multiple: params.multiple && remaining > 1,
-        capture: params.capture,
-      });
+      let picked: File[];
+      if (params.capture && ctx.captureFromCamera) {
+        const captured = await ctx.captureFromCamera();
+        picked = captured ? [captured] : [];
+      } else {
+        picked = await pickFilesViaInput({
+          accept: ["image/jpeg", "image/png", "image/webp", "image/*"],
+          multiple: params.multiple && remaining > 1,
+          capture: params.capture,
+        });
+      }
 
       const accepted: StagedAttachment<ImageAttachmentMeta>[] = [];
       const maxRawBytes = Math.max(this.maxBytes, ctx.config.uploadLimits.imageMB * 1024 * 1024 * 2);

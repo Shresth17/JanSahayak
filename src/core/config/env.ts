@@ -1,4 +1,4 @@
-export type BackendMode = "mock" | "http";
+export type BackendMode = "mock" | "http" | "agent";
 export type AuthMode = "demo_last4" | "otp";
 
 export interface EnvSnapshot {
@@ -26,6 +26,7 @@ export interface DemoGuardResult {
 
 export function parseBackendMode(raw?: string): BackendMode {
   if (raw === "http") return "http";
+  if (raw === "agent") return "agent";
   return "mock";
 }
 

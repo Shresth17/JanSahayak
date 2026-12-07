@@ -25,7 +25,8 @@ import { Button } from "@/shared/ui/Button";
 import { AttachmentMenu } from "../attachments/AttachmentMenu";
 import { getAttachmentPlugin, type StagedAttachment } from "../attachments/registry";
 import type { ImageAttachmentMeta } from "../attachments/imagePlugin";
-import { LocationFallbackChip } from "../attachments/LocationFallbackChip";
+import { LocationFallbackChip, LocationTriggerButton } from "../attachments/LocationFallbackChip";
+import { useDeviceLocation } from "../attachments/useDeviceLocation";
 import type { StagedAudioClip } from "../audio/AudioRecorderControl";
 import { useChatOutbox } from "../hooks/useChatOutbox";
 import { useConversationStream } from "../hooks/useConversationStream";
@@ -70,6 +71,12 @@ export function ChatShell({
   const [attachmentErrorKey, setAttachmentErrorKey] = React.useState<string | null>(null);
 
   const { isOnline, processOutboxEntry, cancelUpload } = useChatOutbox(setAttachmentErrorKey);
+  const {
+    locating: locatingGeo,
+    denied: geoDenied,
+    requestLocation: requestDeviceLocation,
+    clearDenied,
+  } = useDeviceLocation(setDeviceGeo);
 
   const { data: conversationsData } = useQuery({
     queryKey: ["conversations"],
@@ -197,6 +204,7 @@ export function ChatShell({
       setStagedAttachments([]);
       setStagedAudio(null);
       setDeviceGeo(undefined);
+      clearDenied();
     }
     if (replyTarget) markClarifierAnswered(targetConvId, replyTarget.interruptId, true);
 
@@ -345,7 +353,11 @@ export function ChatShell({
             activeClarifier ? () => setDismissedClarifierId(activeClarifier.interruptId) : undefined
           }
           attachmentBar={
-            stagedAttachments.length > 0 || hasStagedImage || attachmentErrorKey ? (
+            stagedAttachments.length > 0 ||
+            hasStagedImage ||
+            Boolean(deviceGeo) ||
+            geoDenied ||
+            attachmentErrorKey ? (
               <div className="space-y-2">
                 {attachmentErrorKey ? (
                   <Alert tone="danger" className="py-2 text-xs">
@@ -377,6 +389,13 @@ export function ChatShell({
                   visible={hasStagedImage && !firstExifGps}
                   deviceGeo={deviceGeo}
                   onCapture={setDeviceGeo}
+                  onClear={() => {
+                    setDeviceGeo(undefined);
+                    clearDenied();
+                  }}
+                  locating={locatingGeo}
+                  denied={geoDenied}
+                  onRequestLocation={requestDeviceLocation}
                 />
               </div>
             ) : null
@@ -394,21 +413,36 @@ export function ChatShell({
             />
           }
           trailingControls={
-            <React.Suspense fallback={null}>
-              <LazyAudioRecorderControl
-                maxSeconds={config.uploadLimits.audioSeconds}
-                stagedAudio={stagedAudio}
-                onStageAudio={(clip) => {
-                  if (stagedAudio) URL.revokeObjectURL(stagedAudio.previewUrl);
-                  setStagedAudio(clip);
-                }}
-                onClearAudio={() => {
-                  if (stagedAudio) URL.revokeObjectURL(stagedAudio.previewUrl);
-                  setStagedAudio(null);
-                }}
+            <div className="flex items-end gap-2">
+              <LocationTriggerButton
+                locating={locatingGeo}
+                hasLocation={Boolean(deviceGeo)}
                 disabled={creatingConv}
+                onClick={() => {
+                  if (deviceGeo) {
+                    setDeviceGeo(undefined);
+                    clearDenied();
+                  } else {
+                    requestDeviceLocation();
+                  }
+                }}
               />
-            </React.Suspense>
+              <React.Suspense fallback={null}>
+                <LazyAudioRecorderControl
+                  maxSeconds={config.uploadLimits.audioSeconds}
+                  stagedAudio={stagedAudio}
+                  onStageAudio={(clip) => {
+                    if (stagedAudio) URL.revokeObjectURL(stagedAudio.previewUrl);
+                    setStagedAudio(clip);
+                  }}
+                  onClearAudio={() => {
+                    if (stagedAudio) URL.revokeObjectURL(stagedAudio.previewUrl);
+                    setStagedAudio(null);
+                  }}
+                  disabled={creatingConv}
+                />
+              </React.Suspense>
+            </div>
           }
         />
       </section>

@@ -102,7 +102,7 @@ export function Composer({
       <div className="flex items-end gap-2">
         {leadingControls}
 
-        <div className="flex-1">
+        <div className="min-w-0 flex-1">
           <label htmlFor="chat-composer-input" className="sr-only">
             {t("composerPlaceholder")}
           </label>

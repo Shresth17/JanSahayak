@@ -64,6 +64,7 @@ export interface MockStore {
   interrupts: Map<string, MockInterruptRecord>;
   idempotency: Map<string, SendMessageResponse>;
   sseSubscribers: Map<string, Set<(event: SseEvent) => void>>;
+  agentThreadIdByConv: Map<string, string>;
   activeCartridgeId: MockCartridgeId;
   geoData: {
     district: GeoOption[];
@@ -89,6 +90,7 @@ function createInitialMockStore(): MockStore {
     interrupts: new Map(),
     idempotency: new Map(),
     sseSubscribers: new Map(),
+    agentThreadIdByConv: new Map(),
     activeCartridgeId: "up-jansunwai-1076",
     geoData: {
       district: [
@@ -157,4 +159,20 @@ export function verify_demo_credential(phoneE164: string, accessCode: string): b
   const b = Buffer.from(accessCode, "utf8");
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Broadcasts an SSE event to all active listeners subscribed to `conversationId`.
+ */
+export function emitStoreSseEvent(conversationId: string, event: SseEvent): void {
+  const store = getMockStore();
+  const subscribers = store.sseSubscribers.get(conversationId);
+  if (!subscribers) return;
+  for (const listener of subscribers) {
+    try {
+      listener(event);
+    } catch {
+      // Ignore closed stream listener errors
+    }
+  }
 }

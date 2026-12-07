@@ -6,6 +6,7 @@ export interface AcquireCtx {
   config: PortalConfig;
   existingCountForPlugin: number;
   totalImageCount: number;
+  captureFromCamera?: () => Promise<File | null>;
 }
 
 export interface StagedAttachment<TMeta = unknown> {

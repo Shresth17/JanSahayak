@@ -2,6 +2,7 @@ import type { BackendClient, BackendRequestContext } from "@/core/api/backendCli
 import { AppError, toNormalizedErrorPayload } from "@/core/api/errors";
 import { evaluateDemoGuard } from "@/core/config/env";
 import { NextResponse, type NextRequest } from "next/server";
+import { AgentBackendClient } from "./agentBackendClient";
 import { HttpBackendClient } from "./httpBackendClient";
 import { InMemoryBackendClient } from "./mock/InMemoryBackendClient";
 
@@ -19,6 +20,17 @@ export function getBackendClient(): BackendClient {
       });
     }
     return new HttpBackendClient(guard.apiBaseUrl);
+  }
+  if (guard.backendMode === "agent") {
+    if (!guard.apiBaseUrl) {
+      throw new AppError({
+        status: 503,
+        code: "SERVER_ERROR",
+        messageKey: "errors.serviceUnavailable",
+        message: "API_BASE_URL must be configured when BACKEND_MODE=agent",
+      });
+    }
+    return new AgentBackendClient(guard.apiBaseUrl);
   }
   return mockClient;
 }

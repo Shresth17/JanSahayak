@@ -21,8 +21,8 @@ NEXT_PUBLIC_ENABLE_INSPECTOR=true
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `BACKEND_MODE` | `mock` | Server-only. `mock` uses `InMemoryBackendClient`; `http` proxies to `API_BASE_URL`. |
-| `API_BASE_URL` | `""` | FastAPI base URL when `BACKEND_MODE=http`. |
+| `BACKEND_MODE` | `mock` | Server-only. `mock` uses `InMemoryBackendClient`; `agent` connects live FastAPI Civic Grievance Agent (`/api/v1/citizen/grievances*`, `/api/v1/official/cases*`) with local demo session/profile storage; `http` proxies all routes to `API_BASE_URL`. |
+| `API_BASE_URL` | `""` | FastAPI base URL when `BACKEND_MODE=http` or `BACKEND_MODE=agent`. |
 | `AUTH_MODE` | `demo_last4` | Server-only. Mirrored into `PortalConfig.auth.method` (`demo_last4` \| `otp`). |
 | `NEXT_PUBLIC_ENABLE_INSPECTOR` | `false` | Build-time flag. Dead-code-eliminates the Inspector bundle when `false`. |
 | `ALLOW_DEMO_IN_PROD` | `false` | Must be `true` to allow `BACKEND_MODE=mock` or `AUTH_MODE=demo_last4` when `NODE_ENV=production`; otherwise `/api/*` returns `503 DEMO_MODE_BLOCKED`. |

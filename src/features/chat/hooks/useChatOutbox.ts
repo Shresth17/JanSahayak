@@ -45,7 +45,9 @@ export function useChatOutbox(onConflictError?: (key: string) => void) {
           mockScenario: entry.mockScenario,
           signal: controller.signal,
           onProgress: (pct) => {
-            updateDelivery(entry.conversationId, clientMsgId, "uploading", { uploadPercent: pct });
+            updateDelivery(entry.conversationId, clientMsgId, pct >= 100 ? "processing" : "uploading", {
+              uploadPercent: pct,
+            });
           },
         });
         memoryOutboxStore.remove(clientMsgId);
