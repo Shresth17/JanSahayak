@@ -4,7 +4,7 @@ import * as React from "react";
 import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, Loader2, RotateCcw } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { isMessagePartKind } from "@/core/api/schemas";
+import { isMessagePartKind, type GeoPoint } from "@/core/api/schemas";
 import type { LocalChatMessage } from "@/core/chat/types";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
 import { resolveLocalizedText } from "@/shared/i18n/registry";
@@ -27,6 +27,7 @@ export function MessageList({
   onRetryMessage,
   onCancelMessage,
   onQuickReply,
+  onShareLocation,
 }: {
   conversationId: string;
   messages: LocalChatMessage[];
@@ -39,6 +40,10 @@ export function MessageList({
   onCancelMessage?: (msg: LocalChatMessage) => void;
   onQuickReply: (
     text: string,
+    interruptMeta: { messageId: string; interruptId: string; slot: string },
+  ) => void;
+  onShareLocation?: (
+    geo: GeoPoint,
     interruptMeta: { messageId: string; interruptId: string; slot: string },
   ) => void;
 }): React.ReactElement {
@@ -201,6 +206,7 @@ export function MessageList({
                     onRetry={() => onRetryMessage(row.message)}
                     onCancel={onCancelMessage ? () => onCancelMessage(row.message) : undefined}
                     onQuickReply={onQuickReply}
+                    onShareLocation={onShareLocation}
                   />
                 )}
               </div>
@@ -271,6 +277,7 @@ function MessageBubble({
   onRetry,
   onCancel,
   onQuickReply,
+  onShareLocation,
 }: {
   conversationId: string;
   message: LocalChatMessage;
@@ -281,6 +288,10 @@ function MessageBubble({
   onCancel?: () => void;
   onQuickReply: (
     text: string,
+    interruptMeta: { messageId: string; interruptId: string; slot: string },
+  ) => void;
+  onShareLocation?: (
+    geo: GeoPoint,
     interruptMeta: { messageId: string; interruptId: string; slot: string },
   ) => void;
 }): React.ReactElement {
@@ -311,6 +322,7 @@ function MessageBubble({
                 showEta,
                 browserTts,
                 onQuickReply,
+                onShareLocation,
                 onRetryMessage: onRetry,
               }}
             />

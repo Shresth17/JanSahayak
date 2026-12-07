@@ -1,5 +1,5 @@
 import * as React from "react";
-import type { MessagePart } from "@/core/api/schemas";
+import type { GeoPoint, MessagePart } from "@/core/api/schemas";
 
 export interface MessageRendererContext {
   conversationId: string;
@@ -9,6 +9,10 @@ export interface MessageRendererContext {
   browserTts?: boolean;
   onQuickReply?: (
     text: string,
+    interruptMeta: { messageId: string; interruptId: string; slot: string },
+  ) => void;
+  onShareLocation?: (
+    geo: GeoPoint,
     interruptMeta: { messageId: string; interruptId: string; slot: string },
   ) => void;
   onRetryMessage?: () => void;

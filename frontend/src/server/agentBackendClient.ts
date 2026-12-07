@@ -14,7 +14,6 @@ import {
   type ConversationSummary,
   type ConversationsListResponse,
   type Dept,
-  type Escalation,
   type Eta,
   type GeoOption,
   type InspectorSnapshot,
@@ -35,8 +34,20 @@ import {
 import { buildMockAudioDataUrl } from "./mock/audioSynth";
 import { emitStoreSseEvent, getMockStore } from "./mock/db";
 import { InMemoryBackendClient } from "./mock/InMemoryBackendClient";
+import {
+  AgentOfficialCaseSchema,
+  buildEscalationLadder,
+  formatDisplayLabel,
+  hasDevanagari,
+  mergeOfficialCaseIntoTicket,
+  normalizeTicketStatus,
+  stripDevanagari,
+  syncOfficialCaseToPortalStore,
+  toDept,
+  type AgentOfficialCase,
+} from "./officialSync";
 
-const UPLOAD_TIMEOUT_MS = 45_000;
+const UPLOAD_TIMEOUT_MS = 300_000;
 const LOOKUP_TIMEOUT_MS = 6_000;
 
 const PIPELINE_SEQUENCE: Array<{ id: TraceStage["stage"]; labelKey: string }> = [
@@ -60,21 +71,6 @@ const AUDIT_NODE_TO_STAGE: Record<string, TraceStage["stage"]> = {
   dispatch_analytics: "dispatch",
 };
 
-const DEPT_HI_KEYWORDS: Array<[RegExp, string]> = [
-  [/electric|uppcl|power|energy/i, "विद्युत विभाग"],
-  [/water|jal\s*nigam|jal\s*sansthan|sanitation|sewer|drain/i, "जल आपूर्ति एवं स्वच्छता विभाग"],
-  [/pwd|public\s*works|road|highway/i, "लोक निर्माण विभाग (PWD)"],
-  [/municipal|nagar\s*nigam|civic/i, "नगर निगम"],
-  [/police|law\s*&?\s*order|traffic/i, "पुलिस विभाग"],
-  [/health|medical|hospital/i, "चिकित्सा एवं स्वास्थ्य विभाग"],
-  [/revenue|tehsil|land/i, "राजस्व विभाग"],
-  [/rural|panchayat|gram/i, "ग्रामीण विकास एवं पंचायती राज"],
-  [/icds|anganwadi|child/i, "बाल विकास एवं पुष्टाहार (ICDS)"],
-  [/education|school/i, "शिक्षा विभाग"],
-  [/transport/i, "परिवहन विभाग"],
-  [/agriculture|kisan/i, "कृषि विभाग"],
-];
-
 const AgentAuditEntrySchema = z
   .object({
     node: z.string(),
@@ -88,7 +84,7 @@ const AgentPendingInterruptSchema = z
   .object({
     interrupt_type: z.string().nullish(),
     thread_id: z.string().nullish(),
-    prompt: z.string(),
+    prompt: z.string().nullish(),
     missing_slots: z.array(z.string()).nullish().default([]),
     unresolved_conflicts: z.array(z.unknown()).nullish().default([]),
   })
@@ -159,32 +155,6 @@ const AgentThreadResponseSchema = z
 
 type AgentThreadResponse = z.infer<typeof AgentThreadResponseSchema>;
 
-const AgentOfficialCaseSchema = z
-  .object({
-    case_id: z.string(),
-    department: z.string().nullish(),
-    service: z.string().nullish(),
-    issue_summary: z.string().nullish(),
-    urgency: z.union([z.string(), z.number()]).nullish(),
-    sla_hours: z.number().nonnegative().nullish(),
-    status: z.string(),
-    escalation_level: z.number().nullish(),
-    ward_or_gp: z.string().nullish(),
-    lat: z.number().nullish(),
-    lon: z.number().nullish(),
-    unique_reporter_count: z.number().int().nonnegative().nullish(),
-    base_priority: z.number().nullish(),
-    priority_score: z.number().nullish(),
-    assigned_queue: z.string().nullish(),
-    metadata: z.record(z.string(), z.unknown()).nullish(),
-    created_at: z.string().nullish(),
-    updated_at: z.string().nullish(),
-    closed_at: z.string().nullish(),
-  })
-  .passthrough();
-
-type AgentOfficialCase = z.infer<typeof AgentOfficialCaseSchema>;
-
 interface BufferedFile {
   bytes: Uint8Array<ArrayBuffer>;
   name: string;
@@ -197,51 +167,6 @@ interface ParsedUploadPayload {
   meta: SendMessageMeta;
   images: BufferedFile[];
   audio: BufferedFile | null;
-}
-
-function hasDevanagari(text: string): boolean {
-  return /[\u0900-\u097F]/.test(text);
-}
-
-function stripDevanagari(text: string): string {
-  return text.replace(/[\u0900-\u097F।]+/g, "").replace(/\s{2,}/g, " ").trim();
-}
-
-function toHindiDeptLabel(englishDept: string): string {
-  if (hasDevanagari(englishDept)) return englishDept;
-  for (const [pattern, hiLabel] of DEPT_HI_KEYWORDS) {
-    if (pattern.test(englishDept)) {
-      return hiLabel;
-    }
-  }
-  return englishDept;
-}
-
-function formatDisplayLabel(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed.includes("_") || /\s/.test(trimmed)) return trimmed;
-  return trimmed
-    .split("_")
-    .filter(Boolean)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
-    .join(" ");
-}
-
-function toDept(label: string): Dept {
-  const clean = formatDisplayLabel(label) || "General Grievance Desk";
-  const id =
-    clean
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || "general";
-  return {
-    id,
-    label: clean,
-    label_i18n: {
-      en: clean,
-      hi: toHindiDeptLabel(clean),
-    },
-  };
 }
 
 function resolveWardOrGp(defaultLocation: Record<string, string>): string | undefined {
@@ -300,64 +225,6 @@ function buildPipelineSteps(
   });
 }
 
-function buildEscalationLadder(escalationLevel: number, slaHours: number): Escalation {
-  const currentIndex = Math.max(0, Math.min(2, escalationLevel > 0 ? escalationLevel - 1 : 0));
-  const due: Eta = { value: slaHours, unit: "hours" };
-  return {
-    currentIndex,
-    steps: [
-      {
-        id: "l1-desk",
-        label: "Primary Field Desk",
-        label_i18n: {
-          en: "Primary Field Desk",
-          hi: "प्राथमिक क्षेत्रीय डेस्क (L1)",
-        },
-        due,
-        state: currentIndex > 0 ? "done" : "current",
-      },
-      {
-        id: "l2-supervisor",
-        label: "Supervisory Officer",
-        label_i18n: {
-          en: "Supervisory Officer",
-          hi: "पर्यवेक्षी अधिकारी (L2)",
-        },
-        due: { value: Math.max(24, slaHours * 2), unit: "hours" },
-        state: currentIndex === 1 ? "current" : currentIndex > 1 ? "done" : "upcoming",
-      },
-      {
-        id: "l3-senior",
-        label: "Senior Nodal Review",
-        label_i18n: {
-          en: "Senior Nodal Review",
-          hi: "वरिष्ठ नोडल अधिकारी (L3)",
-        },
-        state: currentIndex >= 2 ? "current" : "upcoming",
-      },
-    ],
-  };
-}
-
-function normalizeTicketStatus(params: {
-  rawStatus: string;
-  escalationLevel: number;
-  isP0: boolean;
-  reopened: boolean;
-}): string {
-  const upper = params.rawStatus.toUpperCase();
-  if (upper.includes("HITL") || upper.includes("REVIEW")) {
-    return "under_review";
-  }
-  if (upper === "CLOSED" || upper === "RESOLVED") {
-    return "closed";
-  }
-  if (params.reopened || params.escalationLevel >= 2 || params.isP0) {
-    return "reopened_escalated";
-  }
-  return "routed";
-}
-
 function buildBilingualClarifier(
   rawPrompt: string,
   slot: string,
@@ -370,37 +237,29 @@ function buildBilingualClarifier(
   const promptHasHi = hasDevanagari(rawPrompt);
   const cleanAsciiPrompt = stripDevanagari(rawPrompt);
   const isLocationSlot = /loc|ward|gp|block|area|address|jurisdiction/i.test(slot);
+  const isIssueSlot = /issue|desc|problem/i.test(slot);
 
   const enQuestion = promptHasHi
     ? cleanAsciiPrompt.length >= 16
       ? cleanAsciiPrompt
       : isLocationSlot
-        ? "Please tell us the exact area, ward, village, or landmark so we can route your complaint."
-        : `Please share one more detail (${slot.replace(/_/g, " ")}) so we can assign your complaint.`
+        ? "Please share your GPS location or type your area, ward, village, or landmark so we can route your complaint."
+        : isIssueSlot
+          ? "Please describe your civic issue briefly via text, voice note, or photo."
+          : `Please share one more detail (${slot.replace(/_/g, " ")}) so we can assign your complaint.`
     : rawPrompt;
 
   const hiQuestion = promptHasHi
     ? rawPrompt
     : isLocationSlot
-      ? "कृपया इस समस्या का सटीक स्थान (वार्ड, मोहल्ला, ब्लॉक या नज़दीकी पहचान) बताएं ताकि शिकायत सही विभाग को भेजी जा सके।"
-      : "कृपया अपनी शिकायत से जुड़ी यह एक जानकारी और साझा करें ताकि सही अधिकारी को भेजा जा सके।";
-
-  const quickRepliesEn = isLocationSlot
-    ? ["Chinhat, Lucknow", "Sarojini Nagar, Lucknow", "Kashi Vidyapeeth, Varanasi"]
-    : undefined;
-  const quickRepliesHi = isLocationSlot
-    ? ["चिनहट, लखनऊ", "सरोजिनी नगर, लखनऊ", "काशी विद्यापीठ, वाराणसी"]
-    : undefined;
+      ? "कृपया अपना जीपीएस स्थान साझा करें या सटीक स्थान (वार्ड, मोहल्ला, ब्लॉक या नज़दीकी पहचान) लिखें ताकि शिकायत सही विभाग को भेजी जा सके।"
+      : isIssueSlot
+        ? "कृपया अपनी समस्या का संक्षिप्त विवरण लिखें, बोलकर बताएं या फ़ोटो साझा करें।"
+        : "कृपया अपनी शिकायत से जुड़ी यह एक जानकारी और साझा करें ताकि सही अधिकारी को भेजा जा सके।";
 
   return {
     question: enQuestion,
     question_i18n: { en: enQuestion, hi: hiQuestion },
-    ...(quickRepliesEn && quickRepliesHi
-      ? {
-          quickReplies: quickRepliesEn,
-          quickReplies_i18n: { en: quickRepliesEn, hi: quickRepliesHi },
-        }
-      : {}),
   };
 }
 
@@ -693,16 +552,35 @@ export class AgentBackendClient implements BackendClient {
       if (existing) return existing;
     }
 
-    if (!parsed.text && parsed.images.length === 0 && !parsed.audio) {
+    if (!parsed.text && parsed.images.length === 0 && !parsed.audio && !parsed.meta.device_geo) {
       throw new AppError({
         status: 400,
         code: "VALIDATION_ERROR",
         messageKey: "errors.validation",
-        message: "Message must contain text, photo, or audio",
+        message: "Message must contain text, photo, audio, or location",
       });
     }
 
     const threadMessages = store.messages.get(conversationId) ?? [];
+    const hasTerminalOutcome = threadMessages.some(
+      (msg) =>
+        msg.role === "agent" &&
+        msg.parts.some(
+          (p) =>
+            p.kind === "ticket_receipt" ||
+            p.kind === "review_pending" ||
+            p.kind === "redirect",
+        ),
+    );
+    if (hasTerminalOutcome && !parsed.meta.interrupt_id) {
+      throw new AppError({
+        status: 409,
+        code: "CONVERSATION_COMPLETED",
+        messageKey: "chat.conversationCompletedError",
+        message: "This complaint is already registered. Please start a new complaint.",
+      });
+    }
+
     let clarifierMissingSlots: string[] = [];
 
     if (parsed.meta.interrupt_id) {
@@ -742,6 +620,20 @@ export class AgentBackendClient implements BackendClient {
     if (parsed.audio) {
       userParts.push({ kind: "audio", url: parsed.audio.dataUrl, durationMs: 0 });
     }
+    if (userParts.length === 0 && parsed.meta.device_geo) {
+      const accuracyLabel =
+        parsed.meta.device_geo.accuracy_m !== undefined
+          ? ` (±${Math.round(parsed.meta.device_geo.accuracy_m)}m)`
+          : "";
+      userParts.push({
+        kind: "text",
+        text: `Current GPS location shared${accuracyLabel}`,
+        text_i18n: {
+          en: `Current GPS location shared${accuracyLabel}`,
+          hi: `वर्तमान जीपीएस स्थान साझा किया गया${accuracyLabel}`,
+        },
+      });
+    }
 
     const userMessage: ChatMessage = {
       id: `msg_${crypto.randomUUID().slice(0, 10)}`,
@@ -760,7 +652,8 @@ export class AgentBackendClient implements BackendClient {
     if (parsed.text && !parsed.meta.interrupt_id) {
       convRecord.summary.title = parsed.text.slice(0, 42);
     }
-    convRecord.summary.last_message_preview = parsed.text || "Attachment sent";
+    convRecord.summary.last_message_preview =
+      parsed.text || (parsed.meta.device_geo ? "Location shared" : "Attachment sent");
 
     const runId = `run_${crypto.randomUUID().slice(0, 10)}`;
     const response: SendMessageResponse = {
@@ -895,10 +788,9 @@ export class AgentBackendClient implements BackendClient {
       params.progressMessage.status = "delivered";
       params.progressMessage.parts = [{ kind: "pipeline_progress", steps: failedSteps }];
       emitStoreSseEvent(params.conversationId, {
-        type: "pipeline_step",
+        type: "message",
         id: `evt_${crypto.randomUUID().slice(0, 8)}`,
-        message_id: params.progressMessage.id,
-        steps: failedSteps,
+        message: params.progressMessage,
       });
 
       const store = getMockStore();
@@ -1128,15 +1020,19 @@ export class AgentBackendClient implements BackendClient {
     const thread = store.messages.get(conversationId) ?? [];
     const nowIso = new Date().toISOString();
 
-    if (res.status === "INTERRUPTED_ACTIVE_CLARIFICATION" || res.pending_interrupt) {
+    const interruptType = res.pending_interrupt?.interrupt_type?.toUpperCase() ?? "";
+    const isActiveClarification =
+      res.status === "INTERRUPTED_ACTIVE_CLARIFICATION" ||
+      interruptType === "ACTIVE_CLARIFICATION";
+
+    if (isActiveClarification) {
       const steps = buildPipelineSteps(2);
       progressMessage.status = "delivered";
       progressMessage.parts = [{ kind: "pipeline_progress", steps }];
       emitStoreSseEvent(conversationId, {
-        type: "pipeline_step",
+        type: "message",
         id: `evt_${crypto.randomUUID().slice(0, 8)}`,
-        message_id: progressMessage.id,
-        steps,
+        message: progressMessage,
       });
 
       const slot = res.pending_interrupt?.missing_slots?.[0] ?? "location";
@@ -1194,10 +1090,9 @@ export class AgentBackendClient implements BackendClient {
       progressMessage.status = "delivered";
       progressMessage.parts = [{ kind: "pipeline_progress", steps }];
       emitStoreSseEvent(conversationId, {
-        type: "pipeline_step",
+        type: "message",
         id: `evt_${crypto.randomUUID().slice(0, 8)}`,
-        message_id: progressMessage.id,
-        steps,
+        message: progressMessage,
       });
 
       if (convRecord) {
@@ -1415,46 +1310,6 @@ export class AgentBackendClient implements BackendClient {
     }
   }
 
-  private mergeOfficialCaseIntoTicket(
-    existing: TicketDetail,
-    remote: AgentOfficialCase,
-  ): TicketDetail {
-    const escalationLevel = remote.escalation_level ?? 0;
-    const slaHours = remote.sla_hours ?? existing.eta?.value ?? 48;
-    const remoteReporters = remote.unique_reporter_count ?? 1;
-    const corroborating = remoteReporters > 1 ? remoteReporters - 1 : existing.corroboratingCitizens;
-    const dept = remote.department ? toDept(remote.department) : existing.primaryDepartment;
-    const status = normalizeTicketStatus({
-      rawStatus: remote.status,
-      escalationLevel,
-      isP0: escalationLevel >= 3,
-      reopened: Boolean(existing.reopened || remote.status.toUpperCase().includes("REOPEN")),
-    });
-
-    const timeline = [...existing.timeline];
-    const updatedAt = remote.updated_at ?? new Date().toISOString();
-    const lastEntry = timeline[timeline.length - 1];
-    if (!lastEntry || lastEntry.status !== status) {
-      timeline.push({
-        at: updatedAt,
-        status,
-        note: remote.assigned_queue ? `Queue: ${remote.assigned_queue}` : undefined,
-      });
-    }
-
-    return {
-      ...existing,
-      status,
-      primaryDepartment: dept,
-      eta: { value: slaHours, unit: "hours" },
-      ...(corroborating ? { corroboratingCitizens: corroborating } : {}),
-      ...(escalationLevel >= 2 ? { reopened: true } : {}),
-      escalation: buildEscalationLadder(escalationLevel, slaHours),
-      summary: remote.issue_summary ?? existing.summary,
-      timeline,
-    };
-  }
-
   async listTickets(
     accessToken: string,
     params: { status?: string; cursor?: string },
@@ -1468,12 +1323,11 @@ export class AgentBackendClient implements BackendClient {
     );
 
     await Promise.allSettled(
-      owned.map(async ([key, record]) => {
+      owned.map(async ([, record]) => {
         const remoteId = record.detail.masterIncidentId ?? record.detail.trackingId;
         const remote = await this.fetchOfficialCase(remoteId, ctx.signal);
         if (remote) {
-          const merged = this.mergeOfficialCaseIntoTicket(record.detail, remote);
-          store.tickets.set(key, { ownerUserId: me.user_id, detail: merged });
+          syncOfficialCaseToPortalStore(remote);
         }
       }),
     );
@@ -1524,9 +1378,10 @@ export class AgentBackendClient implements BackendClient {
     const remoteId = record.detail.masterIncidentId ?? record.detail.trackingId;
     const remote = await this.fetchOfficialCase(remoteId, ctx.signal);
     if (remote) {
-      const merged = this.mergeOfficialCaseIntoTicket(record.detail, remote);
-      store.tickets.set(matchedKey, { ownerUserId: me.user_id, detail: merged });
-      return merged;
+      syncOfficialCaseToPortalStore(remote);
+      return (
+        store.tickets.get(matchedKey)?.detail ?? mergeOfficialCaseIntoTicket(record.detail, remote)
+      );
     }
 
     return record.detail;

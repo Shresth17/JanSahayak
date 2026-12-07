@@ -27,7 +27,8 @@ export function useConversationStream(
       setNextCursor(res.next_cursor);
       return res;
     },
-    staleTime: 10_000,
+    staleTime: 0,
+    refetchOnMount: "always",
   });
 
   React.useEffect(() => {

@@ -392,7 +392,7 @@ class VLMVisionAdapter:
                     "format": "json",
                     "messages": [{"role": "user", "content": prompt, "images": images_b64}],
                 },
-                timeout=60.0,
+                timeout=180.0,
             )
             resp.raise_for_status()
             raw_content = resp.json()["message"]["content"]
@@ -450,7 +450,7 @@ class TriageLLMAdapterImpl:
             '  "jurisdiction_clear": boolean,\n'
             '  "ward_or_gp": string or null,\n'
             '  "issue_summary": string (5..500 chars),\n'
-            '  "rationale": string (3..500 chars)\n'
+            '  "rationale": non-empty string (10..500 chars explaining the classification and urgency)\n'
             "}\n"
             f"Use this municipal ontology whenever applicable:\n{ontology_ref}"
         )
@@ -477,7 +477,7 @@ class TriageLLMAdapterImpl:
                         {"role": "user", "content": user_msg},
                     ],
                 },
-                timeout=60.0,
+                timeout=180.0,
             )
             resp.raise_for_status()
             return str(resp.json()["choices"][0]["message"]["content"])

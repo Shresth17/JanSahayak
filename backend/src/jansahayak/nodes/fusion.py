@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from jansahayak.config import Settings
@@ -9,6 +10,13 @@ from jansahayak.media import haversine_meters
 from jansahayak.rules.ontology import detect_civic_signal
 from jansahayak.schemas.triage import CanonicalIntake, ModalityConflict
 from jansahayak.state import AgentState
+
+
+_GREETING_ONLY_RE = re.compile(
+    r"^(?:h+i+|h+e+l+o+|h+e+y+|namaste|namaskar|pranam|ok(?:ay)?|thanks?|thank\s+you|ji|sir|madam)"
+    r"(?:[\s,!.]*(?:sir|madam|ji|bro|bhai|friend|there))*[\s,!.\?]*$",
+    re.IGNORECASE,
+)
 
 
 def _dedup_append(parts: list[str], addition: str | None) -> None:
@@ -107,7 +115,8 @@ def make_cross_modal_fusion_node(settings: Settings):
         has_valid_location = has_valid_gps or bool(ward_or_gp)
         if not has_valid_location:
             missing_slots.append("location_or_ward")
-        if len(merged_description.strip()) < 8:
+        desc_clean = merged_description.strip()
+        if len(desc_clean) < 8 or (not audio and not vision and bool(_GREETING_ONLY_RE.match(desc_clean))):
             missing_slots.append("issue_description")
 
         primary_issue = vision_service or text_service or audio_service or prev_canonical.get("primary_issue_hint")

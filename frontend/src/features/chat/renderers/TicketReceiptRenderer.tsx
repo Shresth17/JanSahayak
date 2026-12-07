@@ -11,6 +11,7 @@ import { ListenButton } from "../audio/ListenButton";
 import { inferBilingualMap, resolveBilingualText } from "./bilingualFallback";
 import { Badge } from "@/shared/ui/Badge";
 import { Button } from "@/shared/ui/Button";
+import { formatPortalStatusLabel, getPortalStatusBadgeVariant } from "@/shared/ui/statusLabel";
 import type { MessageRendererProps } from "./registry";
 
 type TicketReceiptPart = Extract<MessagePart, { kind: "ticket_receipt" }>;
@@ -83,7 +84,9 @@ export function TicketReceiptRenderer({
           </div>
         </div>
 
-        <Badge variant="info">{part.status}</Badge>
+        <Badge variant={getPortalStatusBadgeVariant(part.status)}>
+          {formatPortalStatusLabel(part.status, t)}
+        </Badge>
       </div>
 
       {part.masterIncidentId ? (

@@ -1,7 +1,9 @@
 export const ACCESS_COOKIE_NAME = "js_at";
 export const REFRESH_COOKIE_NAME = "js_rt";
+export const OFFICIAL_COOKIE_NAME = "js_off_at";
 export const ACCESS_COOKIE_MAX_AGE_S = 15 * 60;
 export const REFRESH_COOKIE_MAX_AGE_S = 30 * 24 * 60 * 60;
+export const OFFICIAL_COOKIE_MAX_AGE_S = 8 * 60 * 60;
 
 export interface SessionCookieOptions {
   httpOnly: true;

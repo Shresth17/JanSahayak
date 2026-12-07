@@ -3,6 +3,7 @@ import { sanitizeNextPath } from "@/core/auth/safeRedirect";
 import {
   ACCESS_COOKIE_NAME,
   isMiddlewareSessionAllowed,
+  OFFICIAL_COOKIE_NAME,
   REFRESH_COOKIE_NAME,
 } from "@/core/session/cookies";
 
@@ -15,12 +16,20 @@ function isProtectedPath(pathname: string): boolean {
   );
 }
 
+function isOfficialProtectedPath(pathname: string): boolean {
+  if (pathname === "/official/login" || pathname.startsWith("/official/login/")) {
+    return false;
+  }
+  return pathname === "/official" || pathname.startsWith("/official/");
+}
+
 export function middleware(req: NextRequest): NextResponse {
   const { pathname, search } = req.nextUrl;
 
-  // Never redirect away from /login, /legal, or /api routes
+  // Never redirect away from /login, /official/login, /legal, or /api routes
   if (
     pathname.startsWith("/login") ||
+    pathname.startsWith("/official/login") ||
     pathname.startsWith("/legal") ||
     pathname.startsWith("/api") ||
     pathname.startsWith("/_next") ||
@@ -29,6 +38,16 @@ export function middleware(req: NextRequest): NextResponse {
     pathname === "/favicon.ico"
   ) {
     return NextResponse.next();
+  }
+
+  if (isOfficialProtectedPath(pathname)) {
+    if (req.cookies.has(OFFICIAL_COOKIE_NAME)) {
+      return NextResponse.next();
+    }
+    const officialLoginUrl = req.nextUrl.clone();
+    officialLoginUrl.pathname = "/official/login";
+    officialLoginUrl.search = "";
+    return NextResponse.redirect(officialLoginUrl);
   }
 
   if (!isProtectedPath(pathname)) {

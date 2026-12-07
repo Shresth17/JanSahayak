@@ -13,8 +13,9 @@ import { resolveLocalizedText } from "@/shared/i18n/registry";
 import { Badge } from "@/shared/ui/Badge";
 import { Button } from "@/shared/ui/Button";
 import { Card, CardContent } from "@/shared/ui/Card";
+import { formatPortalStatusLabel, getPortalStatusBadgeVariant } from "@/shared/ui/statusLabel";
 
-const STATUS_FILTERS = ["all", "routed", "reopened_escalated"] as const;
+const STATUS_FILTERS = ["all", "routed", "under_review", "reopened_escalated", "closed"] as const;
 
 export function ComplaintsListView({ config }: { config: PortalConfig }): React.ReactElement {
   const t = useTranslations();
@@ -27,6 +28,8 @@ export function ComplaintsListView({ config }: { config: PortalConfig }): React.
       const qs = statusFilter !== "all" ? `?status=${encodeURIComponent(statusFilter)}` : "";
       return apiFetch(`/api/tickets${qs}`, TicketsListResponseSchema);
     },
+    staleTime: 0,
+    refetchInterval: 4000,
   });
 
   const items = data?.items ?? [];
@@ -50,7 +53,7 @@ export function ComplaintsListView({ config }: { config: PortalConfig }): React.
             variant={statusFilter === st ? "primary" : "outline"}
             onClick={() => setStatusFilter(st)}
           >
-            {st === "all" ? t("complaints.filterAll") : st}
+            {st === "all" ? t("complaints.filterAll") : formatPortalStatusLabel(st, t)}
           </Button>
         ))}
       </div>
@@ -83,8 +86,8 @@ export function ComplaintsListView({ config }: { config: PortalConfig }): React.
                       <span className="font-mono text-base font-bold text-ink">
                         {ticket.trackingId}
                       </span>
-                      <Badge variant={ticket.reopened ? "warning" : "info"}>
-                        {ticket.status}
+                      <Badge variant={getPortalStatusBadgeVariant(ticket.status)}>
+                        {formatPortalStatusLabel(ticket.status, t)}
                       </Badge>
                       {ticket.reopened ? (
                         <Badge variant="warning">{t("complaints.reopenedBadge")}</Badge>

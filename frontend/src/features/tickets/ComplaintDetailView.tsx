@@ -13,6 +13,7 @@ import { resolveLocalizedText } from "@/shared/i18n/registry";
 import { Badge } from "@/shared/ui/Badge";
 import { Button } from "@/shared/ui/Button";
 import { Card, CardContent, CardHeader } from "@/shared/ui/Card";
+import { formatPortalStatusLabel, getPortalStatusBadgeVariant } from "@/shared/ui/statusLabel";
 
 export function ComplaintDetailView({
   trackingId,
@@ -28,6 +29,8 @@ export function ComplaintDetailView({
     queryKey: ["ticket", trackingId],
     queryFn: () =>
       apiFetch(`/api/tickets/${encodeURIComponent(trackingId)}`, TicketDetailSchema),
+    staleTime: 0,
+    refetchInterval: 4000,
   });
 
   const dateTimeFmt = React.useMemo(
@@ -82,7 +85,9 @@ export function ComplaintDetailView({
               <h1 className="font-mono text-2xl font-bold text-ink">{ticket.trackingId}</h1>
             </div>
             <div className="flex flex-wrap gap-1.5">
-              <Badge variant={ticket.reopened ? "warning" : "info"}>{ticket.status}</Badge>
+              <Badge variant={getPortalStatusBadgeVariant(ticket.status)}>
+                {formatPortalStatusLabel(ticket.status, t)}
+              </Badge>
               {ticket.reopened ? (
                 <Badge variant="warning">{t("complaints.reopenedBadge")}</Badge>
               ) : null}
@@ -216,7 +221,9 @@ export function ComplaintDetailView({
                     aria-hidden="true"
                   />
                   <div>
-                    <p className="font-semibold text-ink">{entry.status}</p>
+                    <p className="font-semibold text-ink">
+                      {formatPortalStatusLabel(entry.status, t)}
+                    </p>
                     {entry.note ? <p className="text-ink-secondary">{entry.note}</p> : null}
                     <p className="text-xs text-ink-muted">
                       {dateTimeFmt.format(new Date(entry.at))}

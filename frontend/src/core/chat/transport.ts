@@ -134,6 +134,13 @@ export class RestSseTransport implements ChatTransport {
           pollTimer = null;
         }
         handlers.onConnectionState?.("live");
+        void this.history(conversationId)
+          .then((res) => {
+            if (!disposed) handlers.onPollMessages?.(res);
+          })
+          .catch(() => {
+            // Initial query or next event will reconcile if transient
+          });
       };
 
       const eventNames = ["message", "pipeline_step", "status_update", "error", "trace"];

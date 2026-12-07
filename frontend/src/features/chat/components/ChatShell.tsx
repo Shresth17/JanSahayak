@@ -1,9 +1,10 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { PanelLeft, WifiOff } from "lucide-react";
+import { CheckCircle2, FileText, PanelLeft, Plus, WifiOff } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { z } from "zod";
 import { APP_VERSION } from "@/core/config/app.config";
@@ -107,6 +108,29 @@ export function ChatShell({
       ? latestClarifier
       : null;
 
+  const completedOutcome = React.useMemo(() => {
+    let trackingId: string | undefined;
+    let hasTerminalPart = false;
+    for (const msg of messages) {
+      if (msg.role !== "agent") continue;
+      for (const part of msg.parts) {
+        if (isMessagePartKind(part, "ticket_receipt")) {
+          hasTerminalPart = true;
+          trackingId = part.trackingId;
+        } else if (
+          isMessagePartKind(part, "review_pending") ||
+          isMessagePartKind(part, "redirect")
+        ) {
+          hasTerminalPart = true;
+        }
+      }
+    }
+    return {
+      isCompleted: hasTerminalPart && !latestClarifier,
+      trackingId,
+    };
+  }, [messages, latestClarifier]);
+
   const ensureConversationId = async (firstTitle?: string): Promise<string> => {
     if (activeConversationId) return activeConversationId;
     setCreatingConv(true);
@@ -117,7 +141,6 @@ export function ChatShell({
         { method: "POST", body: { title: firstTitle?.slice(0, 48) } },
       );
       await queryClient.invalidateQueries({ queryKey: ["conversations"] });
-      router.replace(`/c/${created.conversation.id}`);
       return created.conversation.id;
     } finally {
       setCreatingConv(false);
@@ -152,18 +175,21 @@ export function ChatShell({
 
   const sendCompositePayload = async (options?: {
     overrideText?: string;
+    overrideGeo?: GeoPoint;
     overrideScenario?: string;
     interruptOverride?: { messageId: string; interruptId: string; slot: string };
   }) => {
+    if (completedOutcome.isCompleted) return;
     const textToSend = (options?.overrideText ?? draftText).trim();
     const isQuickReply = Boolean(options?.interruptOverride);
     const attachmentsToSend = isQuickReply ? [] : stagedAttachments;
     const audioToSend = isQuickReply ? null : stagedAudio;
-    const geoToSend = isQuickReply ? undefined : deviceGeo;
+    const geoToSend = options?.overrideGeo ?? (isQuickReply ? undefined : deviceGeo);
 
-    if (!textToSend && attachmentsToSend.length === 0 && !audioToSend) return;
+    if (!textToSend && attachmentsToSend.length === 0 && !audioToSend && !geoToSend) return;
 
     setAttachmentErrorKey(null);
+    const hadActiveConv = Boolean(activeConversationId);
     const targetConvId = await ensureConversationId(textToSend || "Voice/photo report");
     const clientMsgId = crypto.randomUUID();
     const replyTarget =
@@ -186,6 +212,15 @@ export function ChatShell({
         durationMs: audioToSend.durationMs,
       });
     }
+    if (optimisticParts.length === 0 && geoToSend) {
+      const accuracyLabel =
+        geoToSend.accuracy_m !== undefined ? ` (±${Math.round(geoToSend.accuracy_m)}m)` : "";
+      optimisticParts.push({
+        kind: "text",
+        text: `${t("chat.locationAttached")}${accuracyLabel}`,
+        lang: locale,
+      });
+    }
 
     addOptimistic(targetConvId, {
       id: `local_${clientMsgId}`,
@@ -203,6 +238,9 @@ export function ChatShell({
       if (activeConversationId !== targetConvId) setDraft(targetConvId, "");
       setStagedAttachments([]);
       setStagedAudio(null);
+      setDeviceGeo(undefined);
+      clearDenied();
+    } else if (options?.overrideGeo) {
       setDeviceGeo(undefined);
       clearDenied();
     }
@@ -249,10 +287,16 @@ export function ChatShell({
     });
 
     await processOutboxEntry(clientMsgId, replyTarget?.interruptId);
+    if (!hadActiveConv) {
+      router.replace(`/c/${targetConvId}`);
+    }
   };
 
   const canSend =
-    draftText.trim().length > 0 || stagedAttachments.length > 0 || Boolean(stagedAudio);
+    draftText.trim().length > 0 ||
+    stagedAttachments.length > 0 ||
+    Boolean(stagedAudio) ||
+    Boolean(deviceGeo);
 
   const translateKeySafe = (key: string) => {
     try {
@@ -339,112 +383,152 @@ export function ChatShell({
                 interruptOverride: interruptMeta,
               });
             }}
+            onShareLocation={(geo, interruptMeta) => {
+              void sendCompositePayload({
+                overrideGeo: geo,
+                interruptOverride: interruptMeta,
+              });
+            }}
           />
         )}
 
-        <Composer
-          draftText={draftText}
-          onDraftChange={(val) => setDraft(draftKey, val)}
-          onSubmit={() => void sendCompositePayload()}
-          canSend={canSend}
-          isSending={creatingConv}
-          activeClarifier={activeClarifier}
-          onCancelClarifier={
-            activeClarifier ? () => setDismissedClarifierId(activeClarifier.interruptId) : undefined
-          }
-          attachmentBar={
-            stagedAttachments.length > 0 ||
-            hasStagedImage ||
-            Boolean(deviceGeo) ||
-            geoDenied ||
-            attachmentErrorKey ? (
-              <div className="space-y-2">
-                {attachmentErrorKey ? (
-                  <Alert tone="danger" className="py-2 text-xs">
-                    {translateKeySafe(attachmentErrorKey)}
-                  </Alert>
-                ) : null}
-                {stagedAttachments.length > 0 ? (
-                  <div className="flex flex-wrap gap-2">
-                    {stagedAttachments.map((att) => {
-                      const plugin = getAttachmentPlugin(att.pluginId);
-                      if (!plugin) return null;
-                      const Preview = plugin.Preview;
-                      return (
-                        <Preview
-                          key={att.localId}
-                          a={att}
-                          onRemove={() => {
-                            URL.revokeObjectURL(att.previewUrl);
-                            setStagedAttachments((prev) =>
-                              prev.filter((x) => x.localId !== att.localId),
-                            );
-                          }}
-                        />
-                      );
-                    })}
-                  </div>
-                ) : null}
-                <LocationFallbackChip
-                  visible={hasStagedImage && !firstExifGps}
-                  deviceGeo={deviceGeo}
-                  onCapture={setDeviceGeo}
-                  onClear={() => {
-                    setDeviceGeo(undefined);
-                    clearDenied();
-                  }}
-                  locating={locatingGeo}
-                  denied={geoDenied}
-                  onRequestLocation={requestDeviceLocation}
-                />
+        {completedOutcome.isCompleted ? (
+          <div className="border-t border-border-subtle bg-surface-muted/60 px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 text-sm text-ink">
+                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success" aria-hidden="true" />
+                <p>
+                  {completedOutcome.trackingId
+                    ? t("chat.conversationCompletedWithId", { id: completedOutcome.trackingId })
+                    : t("chat.conversationCompletedGeneric")}
+                </p>
               </div>
-            ) : null
-          }
-          leadingControls={
-            <AttachmentMenu
-              config={config}
-              staged={stagedAttachments}
-              onAdd={(items) => {
-                setAttachmentErrorKey(null);
-                setStagedAttachments((prev) => [...prev, ...items]);
-              }}
-              onError={setAttachmentErrorKey}
-              disabled={creatingConv}
-            />
-          }
-          trailingControls={
-            <div className="flex items-end gap-2">
-              <LocationTriggerButton
-                locating={locatingGeo}
-                hasLocation={Boolean(deviceGeo)}
-                disabled={creatingConv}
-                onClick={() => {
-                  if (deviceGeo) {
-                    setDeviceGeo(undefined);
-                    clearDenied();
-                  } else {
-                    requestDeviceLocation();
-                  }
-                }}
-              />
-              <React.Suspense fallback={null}>
-                <LazyAudioRecorderControl
-                  maxSeconds={config.uploadLimits.audioSeconds}
-                  stagedAudio={stagedAudio}
-                  onStageAudio={(clip) => {
-                    if (stagedAudio) URL.revokeObjectURL(stagedAudio.previewUrl);
-                    setStagedAudio(clip);
-                  }}
-                  onClearAudio={() => {
-                    if (stagedAudio) URL.revokeObjectURL(stagedAudio.previewUrl);
-                    setStagedAudio(null);
-                  }}
+              <div className="flex flex-wrap items-center gap-2">
+                {completedOutcome.trackingId ? (
+                  <Button asChild size="sm" variant="outline">
+                    <Link href={`/complaints/${encodeURIComponent(completedOutcome.trackingId)}`}>
+                      <FileText className="h-4 w-4" aria-hidden="true" />
+                      <span>{t("chat.viewTicketStatus")}</span>
+                    </Link>
+                  </Button>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="primary"
                   disabled={creatingConv}
-                />
-              </React.Suspense>
+                  onClick={() => void handleNewComplaint()}
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <span>{t("nav.newComplaint")}</span>
+                </Button>
+              </div>
             </div>
-          }
-        />
+          </div>
+        ) : (
+          <Composer
+            draftText={draftText}
+            onDraftChange={(val) => setDraft(draftKey, val)}
+            onSubmit={() => void sendCompositePayload()}
+            canSend={canSend}
+            isSending={creatingConv}
+            activeClarifier={activeClarifier}
+            onCancelClarifier={
+              activeClarifier ? () => setDismissedClarifierId(activeClarifier.interruptId) : undefined
+            }
+            attachmentBar={
+              stagedAttachments.length > 0 ||
+              hasStagedImage ||
+              Boolean(deviceGeo) ||
+              geoDenied ||
+              attachmentErrorKey ? (
+                <div className="space-y-2">
+                  {attachmentErrorKey ? (
+                    <Alert tone="danger" className="py-2 text-xs">
+                      {translateKeySafe(attachmentErrorKey)}
+                    </Alert>
+                  ) : null}
+                  {stagedAttachments.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      {stagedAttachments.map((att) => {
+                        const plugin = getAttachmentPlugin(att.pluginId);
+                        if (!plugin) return null;
+                        const Preview = plugin.Preview;
+                        return (
+                          <Preview
+                            key={att.localId}
+                            a={att}
+                            onRemove={() => {
+                              URL.revokeObjectURL(att.previewUrl);
+                              setStagedAttachments((prev) =>
+                                prev.filter((x) => x.localId !== att.localId),
+                              );
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                  <LocationFallbackChip
+                    visible={hasStagedImage && !firstExifGps}
+                    deviceGeo={deviceGeo}
+                    onCapture={setDeviceGeo}
+                    onClear={() => {
+                      setDeviceGeo(undefined);
+                      clearDenied();
+                    }}
+                    locating={locatingGeo}
+                    denied={geoDenied}
+                    onRequestLocation={requestDeviceLocation}
+                  />
+                </div>
+              ) : null
+            }
+            leadingControls={
+              <AttachmentMenu
+                config={config}
+                staged={stagedAttachments}
+                onAdd={(items) => {
+                  setAttachmentErrorKey(null);
+                  setStagedAttachments((prev) => [...prev, ...items]);
+                }}
+                onError={setAttachmentErrorKey}
+                disabled={creatingConv}
+              />
+            }
+            trailingControls={
+              <div className="flex items-end gap-2">
+                <LocationTriggerButton
+                  locating={locatingGeo}
+                  hasLocation={Boolean(deviceGeo)}
+                  disabled={creatingConv}
+                  onClick={() => {
+                    if (deviceGeo) {
+                      setDeviceGeo(undefined);
+                      clearDenied();
+                    } else {
+                      requestDeviceLocation();
+                    }
+                  }}
+                />
+                <React.Suspense fallback={null}>
+                  <LazyAudioRecorderControl
+                    maxSeconds={config.uploadLimits.audioSeconds}
+                    stagedAudio={stagedAudio}
+                    onStageAudio={(clip) => {
+                      if (stagedAudio) URL.revokeObjectURL(stagedAudio.previewUrl);
+                      setStagedAudio(clip);
+                    }}
+                    onClearAudio={() => {
+                      if (stagedAudio) URL.revokeObjectURL(stagedAudio.previewUrl);
+                      setStagedAudio(null);
+                    }}
+                    disabled={creatingConv}
+                  />
+                </React.Suspense>
+              </div>
+            }
+          />
+        )}
       </section>
 
       {InspectorComponent ? (

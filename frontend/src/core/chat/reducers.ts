@@ -74,9 +74,14 @@ export function applyPipelineSteps(
       ? msg.parts.map((p) => (p.kind === "pipeline_progress" ? { ...p, steps } : p))
       : [...msg.parts, { kind: "pipeline_progress" as const, steps }];
     const allDone = steps.every((s) => s.state === "done" || s.state === "skipped");
+    const nextStatus = allDone
+      ? "delivered"
+      : msg.status === "delivered"
+        ? "delivered"
+        : "processing";
     return {
       ...msg,
-      status: allDone ? "delivered" : "processing",
+      status: nextStatus,
       parts: nextParts,
     };
   });

@@ -525,6 +525,20 @@ export class InMemoryBackendClient implements BackendClient {
         durationMs: 4000,
       });
     }
+    if (parts.length === 0 && parsedMeta.device_geo) {
+      const accuracyLabel =
+        parsedMeta.device_geo.accuracy_m !== undefined
+          ? ` (±${Math.round(parsedMeta.device_geo.accuracy_m)}m)`
+          : "";
+      parts.push({
+        kind: "text",
+        text: `Current GPS location shared${accuracyLabel}`,
+        text_i18n: {
+          en: `Current GPS location shared${accuracyLabel}`,
+          hi: `वर्तमान जीपीएस स्थान साझा किया गया${accuracyLabel}`,
+        },
+      });
+    }
 
     if (parts.length === 0) {
       throw new AppError({
@@ -733,12 +747,8 @@ export class InMemoryBackendClient implements BackendClient {
         ? "यह समस्या किस रीजन या साइट से संबंधित है?"
         : "कृपया समस्या का स्थान, मोहल्ला या नजदीकी पहचान बताएं?";
       const question = params.isEn ? questionEn : questionHi;
-      const repliesEn = isEnterprise
-        ? ["North Region", "West Region", "South Region"]
-        : ["Chinhat Ward 4", "Gomti Nagar Sector 2", "Use my profile location"];
-      const repliesHi = isEnterprise
-        ? ["नॉर्थ रीजन", "वेस्ट रीजन", "साउथ रीजन"]
-        : ["चिनहट वार्ड 4", "गोमती नगर सेक्टर 2", "प्रोफ़ाइल का स्थान उपयोग करें"];
+      const repliesEn = isEnterprise ? ["North Region", "West Region", "South Region"] : undefined;
+      const repliesHi = isEnterprise ? ["नॉर्थ रीजन", "वेस्ट रीजन", "साउथ रीजन"] : undefined;
 
       store.interrupts.set(interruptId, {
         interruptId,
@@ -764,8 +774,12 @@ export class InMemoryBackendClient implements BackendClient {
             slot: "location",
             question,
             question_i18n: { en: questionEn, hi: questionHi },
-            quickReplies: params.isEn ? repliesEn : repliesHi,
-            quickReplies_i18n: { en: repliesEn, hi: repliesHi },
+            ...(repliesEn && repliesHi
+              ? {
+                  quickReplies: params.isEn ? repliesEn : repliesHi,
+                  quickReplies_i18n: { en: repliesEn, hi: repliesHi },
+                }
+              : {}),
             answered: false,
             audioUrl: buildMockAudioDataUrl("clarifier"),
           },

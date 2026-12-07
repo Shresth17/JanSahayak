@@ -3,7 +3,7 @@ import nextVitals from "eslint-config-next/core-web-vitals";
 import nextTs from "eslint-config-next/typescript";
 import prettierConfig from "eslint-config-prettier";
 
-const FEATURES = ["auth", "chat", "profile", "tickets", "inspector"];
+const FEATURES = ["auth", "chat", "profile", "tickets", "inspector", "official"];
 
 const featureBoundaryConfigs = FEATURES.map((featureName) => {
   const otherFeatureDeepPatterns = FEATURES.filter((other) => other !== featureName).flatMap(

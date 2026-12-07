@@ -54,6 +54,9 @@ export function useChatOutbox(onConflictError?: (key: string) => void) {
         abortControllersRef.current.delete(clientMsgId);
         reconcileMessage(entry.conversationId, res.user_message);
         void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+        void queryClient.invalidateQueries({
+          queryKey: ["conversation-messages", entry.conversationId],
+        });
       } catch (err) {
         abortControllersRef.current.delete(clientMsgId);
         const appErr = err instanceof AppError ? err : null;
