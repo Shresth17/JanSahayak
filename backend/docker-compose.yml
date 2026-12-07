@@ -1,0 +1,32 @@
+services:
+  postgres:
+    build:
+      context: ./db
+      dockerfile: Dockerfile.postgres
+    container_name: jansahayak-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jansahayak}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_this_db_password}
+      POSTGRES_DB: ${POSTGRES_DB:-jansahayak}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-jansahayak} -d ${POSTGRES_DB:-jansahayak}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: jansahayak-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+
+volumes:
+  pgdata:
+  ollama_data:

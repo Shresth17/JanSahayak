@@ -1,0 +1,133 @@
+{
+  "scenario": "Text-only complaint -> receipt (with PII masking)",
+  "latency_s": 57.29,
+  "request": {
+    "payload": {
+      "citizen_id": "test-user-001",
+      "channel": "user_portal",
+      "text": "My name is Test Citizen, phone 9000000001. Garbage pile overflowing near Ward 4 Gandhi Chowk for 3 days.",
+      "location": {
+        "lat": 28.6139,
+        "lon": 77.209,
+        "source": "device_gps"
+      },
+      "ward_or_gp": "Ward-4",
+      "landmark": "Gandhi Chowk"
+    }
+  },
+  "response_status": 200,
+  "response_body": {
+    "thread_id": "THR-B5E1F9C56039",
+    "status": "TICKETED",
+    "pending_interrupt": null,
+    "master_case_id": "JS-2E27BD5FA6",
+    "case_action": "NEW_CASE",
+    "is_p0_emergency": false,
+    "escalation_level": 0,
+    "unique_reporter_count": 1,
+    "priority_score": 5.0,
+    "triage_output": {
+      "service": "garbage_collection",
+      "department": "Solid Waste & Sanitation",
+      "urgency": "P1",
+      "sla_hours": 24,
+      "confidence": 0.9,
+      "jurisdiction_clear": true,
+      "ward_or_gp": "Ward-4",
+      "issue_summary": "Garbage pile overflowing near Ward 4 Gandhi Chowk for 3 days.",
+      "rationale": "The issue involves an overflowing garbage pile, which poses health and sanitation risks. Given that it has persisted for 3 days, it requires prompt attention to prevent further issues."
+    },
+    "modality_conflicts": [],
+    "routing_decision": {
+      "queue_name": "QUEUE_SWM_SANITATION",
+      "department": "Solid Waste & Sanitation",
+      "service": "garbage_collection",
+      "urgency": "P1",
+      "sla_hours": 24,
+      "is_p0_emergency": false,
+      "escalation_level": 0,
+      "policy_tags": [
+        "NEW_MASTER_CASE"
+      ],
+      "master_case_id": "JS-2E27BD5FA6"
+    },
+    "dispatch_result": {
+      "dispatch_id": "DSP-1A6227645F",
+      "ticket_id": "TKT-3F061D78",
+      "master_case_id": "JS-2E27BD5FA6",
+      "queue_name": "QUEUE_SWM_SANITATION",
+      "is_p0_emergency": false,
+      "escalation_level": 0,
+      "citizen_message": "Grievance TKT-3F061D78 registered as Master Case JS-2E27BD5FA6. Assigned to QUEUE_SWM_SANITATION with SLA 24h.",
+      "emergency_112_warning": false,
+      "unique_reporter_count": 1,
+      "priority_score": 5.0,
+      "dashboard_updated": true,
+      "metadata": {
+        "department": "Solid Waste & Sanitation",
+        "service": "garbage_collection",
+        "urgency": "P1",
+        "policy_tags": [
+          "NEW_MASTER_CASE"
+        ],
+        "case_action": "NEW_CASE"
+      }
+    },
+    "audit_log": [
+      {
+        "node": "privacy_router",
+        "turn": 1,
+        "delta_only": false,
+        "active_modalities": [
+          "text"
+        ],
+        "citizen_hash_prefix": "e78ce929c6ea"
+      },
+      {
+        "node": "text_normalizer",
+        "turn": 1,
+        "language": "en",
+        "pii_redacted": 2
+      },
+      {
+        "node": "cross_modal_fusion",
+        "hazard_score": 0.2,
+        "conflicts": 0,
+        "missing_slots": []
+      },
+      {
+        "node": "semantic_triage",
+        "valid": true,
+        "attempt": 0,
+        "department": "Solid Waste & Sanitation",
+        "service": "garbage_collection",
+        "confidence": 0.9
+      },
+      {
+        "node": "geo_semantic_radar",
+        "match_status": "NO_MATCH",
+        "similarity": 0.0,
+        "matched_case_id": null,
+        "used_gps": true,
+        "radius_m": 300.0
+      },
+      {
+        "node": "create_case",
+        "master_case_id": "JS-2E27BD5FA6"
+      },
+      {
+        "node": "rules_engine",
+        "queue_name": "QUEUE_SWM_SANITATION",
+        "sla_hours": 24,
+        "policy_tags": [
+          "NEW_MASTER_CASE"
+        ]
+      },
+      {
+        "node": "dispatch_analytics",
+        "dispatch_id": "DSP-1A6227645F",
+        "ticket_id": "TKT-3F061D78"
+      }
+    ]
+  }
+}

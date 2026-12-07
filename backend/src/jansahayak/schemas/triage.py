@@ -1,0 +1,141 @@
+"""Strict domain output schemas for Fusion, Triage, Geo-Radar, Rules, and Dispatch."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+from pydantic import BaseModel, Field, field_validator, model_validator
+from jansahayak.schemas.payload import GeoLocation
+
+
+UrgencyLevel = Literal["P0", "P1", "P2", "P3"]
+
+
+class ModalityConflict(BaseModel):
+    conflict_type: Literal["issue_mismatch", "location_exif_mismatch", "urgency_mismatch"]
+    description: str
+    severity: Literal["low", "medium", "high"] = "medium"
+    resolved: bool = False
+
+
+class AudioExtraction(BaseModel):
+    transcript: str
+    detected_language: str = "en"
+    intent: str = "report_grievance"
+    urgency_signal: float = Field(default=0.3, ge=0.0, le=1.0)
+    extracted_issue: str | None = None
+
+
+class VisionExtraction(BaseModel):
+    caption: str
+    detected_issue: str | None = None
+    hazard_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    hazard_category: str | None = None
+    exif_location: GeoLocation | None = None
+
+
+class TextExtraction(BaseModel):
+    cleaned_text: str
+    detected_language: str = "en"
+    pii_redacted_count: int = 0
+
+
+class CanonicalIntake(BaseModel):
+    """Canonical JSON produced by Node 2 (Cross-Modal Fusion Node)."""
+
+    merged_description: str = ""
+    detected_languages: list[str] = Field(default_factory=list)
+    primary_issue_hint: str | None = None
+    location: GeoLocation | None = None
+    exif_location: GeoLocation | None = None
+    ward_or_gp: str | None = None
+    landmark: str | None = None
+    hazard_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    hazard_category: str | None = None
+    modality_conflicts: list[ModalityConflict] = Field(default_factory=list)
+    missing_slots: list[str] = Field(default_factory=list)
+    has_valid_location: bool = False
+
+
+class TriageOutput(BaseModel):
+    """Strict Pydantic JSON output required from Node 3 (Semantic Triage Agent)."""
+
+    service: str = Field(..., min_length=2, max_length=120)
+    department: str = Field(..., min_length=2, max_length=120)
+    urgency: UrgencyLevel
+    urgency_score: float = Field(..., ge=1.0, le=100.0)
+    daily_urgency_escalation: bool = False
+    daily_urgency_increment: float = Field(default=0.0, ge=0.0, le=25.0)
+    escalation_reason: str | None = Field(default=None, max_length=300)
+    sla_hours: int = Field(..., ge=1, le=720)
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    jurisdiction_clear: bool = True
+    ward_or_gp: str | None = None
+    issue_summary: str = Field(..., min_length=5, max_length=500)
+    rationale: str = Field(..., min_length=3, max_length=500)
+
+    @field_validator("service", "department")
+    @classmethod
+    def normalize_identifier(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("must not be empty")
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_daily_escalation(self) -> "TriageOutput":
+        if not self.daily_urgency_escalation and self.daily_urgency_increment != 0.0:
+            raise ValueError("daily_urgency_increment must be 0 when daily_urgency_escalation is false")
+        if self.daily_urgency_escalation and self.daily_urgency_increment <= 0.0:
+            raise ValueError("daily_urgency_increment must be > 0 when daily_urgency_escalation is true")
+        return self
+
+
+class GeoMatchResult(BaseModel):
+    """Output from Node 4 (Geo-Semantic Radar Node)."""
+
+    match_status: Literal["ACTIVE_MATCH", "CLOSED_RECURRENCE", "NO_MATCH"]
+    matched_case_id: str | None = None
+    similarity_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    distance_m: float | None = None
+    used_gps: bool = False
+    search_radius_m: float | None = None
+    matched_case_status: str | None = None
+
+
+class RoutingDecision(BaseModel):
+    """Output from Node 6 (Deterministic Rules Engine)."""
+
+    queue_name: str
+    department: str
+    service: str
+    urgency: UrgencyLevel
+    urgency_score: float = Field(default=45.0, ge=1.0, le=100.0)
+    daily_urgency_escalation: bool = False
+    daily_urgency_increment: float = Field(default=0.0, ge=0.0, le=25.0)
+    escalation_reason: str | None = None
+    sla_hours: int
+    is_p0_emergency: bool = False
+    escalation_level: int = Field(default=0, ge=0, le=3)
+    policy_tags: list[str] = Field(default_factory=list)
+    master_case_id: str
+
+
+class DispatchReceipt(BaseModel):
+    """Output from Node 7 (Dispatch & Analytics Action)."""
+
+    dispatch_id: str
+    ticket_id: str
+    master_case_id: str
+    queue_name: str
+    is_p0_emergency: bool
+    urgency: UrgencyLevel = "P2"
+    urgency_score: float = Field(default=45.0, ge=1.0, le=100.0)
+    daily_urgency_escalation: bool = False
+    daily_urgency_increment: float = Field(default=0.0, ge=0.0, le=25.0)
+    escalation_level: int
+    citizen_message: str
+    emergency_112_warning: bool = False
+    unique_reporter_count: int = 1
+    priority_score: float = 1.0
+    dashboard_updated: bool = True
+    metadata: dict[str, Any] = Field(default_factory=dict)
