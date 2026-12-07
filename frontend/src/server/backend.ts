@@ -1,3 +1,4 @@
+import { ZodError } from "zod";
 import type { BackendClient, BackendRequestContext } from "@/core/api/backendClient";
 import { AppError, toNormalizedErrorPayload } from "@/core/api/errors";
 import { evaluateDemoGuard } from "@/core/config/env";
@@ -105,6 +106,23 @@ export function errorJsonResponse(err: unknown): NextResponse {
       status: err.status,
       headers,
     });
+  }
+  if (err instanceof ZodError) {
+    const fieldErrors: Record<string, string> = {};
+    for (const issue of err.issues) {
+      const key = issue.path.length > 0 ? issue.path.join(".") : "body";
+      if (!fieldErrors[key]) {
+        fieldErrors[key] = issue.message;
+      }
+    }
+    const validationErr = new AppError({
+      status: 422,
+      code: "VALIDATION_ERROR",
+      messageKey: "errors.validation",
+      message: err.issues[0]?.message ?? "Validation error",
+      fieldErrors,
+    });
+    return NextResponse.json(toNormalizedErrorPayload(validationErr), { status: 422 });
   }
   return NextResponse.json(toNormalizedErrorPayload(err), { status: 500 });
 }

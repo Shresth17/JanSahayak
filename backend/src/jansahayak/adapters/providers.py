@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,13 @@ from jansahayak.observability import redact_raw_text_input
 from jansahayak.privacy import clean_noise, detect_language, mask_pii
 from jansahayak.rules.ontology import detect_civic_signal, ontology_prompt_reference
 from jansahayak.schemas.payload import AudioInput, GeoLocation, VisionInput
-from jansahayak.schemas.triage import AudioExtraction, TextExtraction, VisionExtraction
+from jansahayak.schemas.triage import (
+    AudioExtraction,
+    FollowupAuditDecision,
+    IntakeEvaluation,
+    TextExtraction,
+    VisionExtraction,
+)
 
 
 class CivicTextAdapter:
@@ -330,12 +337,50 @@ class VLMVisionAdapter:
         self.openai_api_key = openai_api_key.strip()
         self.openai_vlm_model = openai_vlm_model.strip()
 
-    def _load_media(self, items: list[VisionInput]) -> tuple[list[str], GeoLocation | None]:
+    def _summarize_document(self, item: VisionInput) -> str:
+        name = item.filename or (Path(item.file_path).name if item.file_path else "document")
+        mime = item.mime_type or "application/octet-stream"
+        raw_bytes: bytes | None = None
+        if item.file_path:
+            p = Path(item.file_path)
+            if p.exists():
+                raw_bytes = p.read_bytes()
+        elif item.image_b64:
+            try:
+                raw_bytes = base64.b64decode(item.image_b64)
+            except Exception:
+                raw_bytes = None
+
+        snippet = ""
+        if raw_bytes is not None:
+            lower_name = name.lower()
+            if lower_name.endswith((".txt", ".csv", ".json", ".md")) or mime.startswith("text/"):
+                text = raw_bytes.decode("utf-8", errors="ignore").strip()
+                if text:
+                    snippet = f": {text[:600]}"
+            elif lower_name.endswith(".pdf") or mime == "application/pdf":
+                try:
+                    import io
+                    from pypdf import PdfReader  # type: ignore[import-not-found]
+
+                    reader = PdfReader(io.BytesIO(raw_bytes))
+                    pages_txt = "\n".join((page.extract_text() or "") for page in reader.pages[:3]).strip()
+                    if pages_txt:
+                        snippet = f": {pages_txt[:600]}"
+                except Exception:
+                    snippet = ""
+        size_kb = round(len(raw_bytes) / 1024, 1) if raw_bytes is not None else 0.0
+        return f"Attached document '{name}' ({mime}, {size_kb} KB){snippet}"
+
+    def _load_media(self, items: list[VisionInput]) -> tuple[list[str], GeoLocation | None, list[str]]:
         images_b64: list[str] = []
         exif_loc: GeoLocation | None = None
+        doc_summaries: list[str] = []
 
         for item in items:
-            if item.media_type == "photo":
+            if item.media_type == "document":
+                doc_summaries.append(self._summarize_document(item))
+            elif item.media_type == "photo":
                 loc = extract_exif_gps(file_path=item.file_path, image_b64=item.image_b64)
                 if exif_loc is None and loc is not None:
                     exif_loc = loc
@@ -349,13 +394,21 @@ class VLMVisionAdapter:
                     if frame_b64:
                         images_b64.append(frame_b64)
 
-        if not images_b64:
-            raise ValueError("No readable image or video keyframe found in VisionInput")
-        return images_b64, exif_loc
+        if not images_b64 and not doc_summaries:
+            raise ValueError("No readable image, video keyframe, or document found in VisionInput")
+        return images_b64, exif_loc, doc_summaries
 
     @traceable(run_type="llm", name="vlm_vision_analysis")
     def process(self, items: list[VisionInput]) -> VisionExtraction:
-        images_b64, exif_loc = self._load_media(items)
+        images_b64, exif_loc, doc_summaries = self._load_media(items)
+        if not images_b64 and doc_summaries:
+            return VisionExtraction(
+                caption=" | ".join(doc_summaries),
+                detected_issue=None,
+                hazard_score=0.0,
+                hazard_category=None,
+                exif_location=exif_loc,
+            )
         prompt = (
             "Analyze these civic grievance media frame(s). Respond ONLY as valid JSON with keys:\n"
             '{"caption": string, "detected_issue": string (e.g. pothole_repair, streetlight_repair, '
@@ -398,8 +451,11 @@ class VLMVisionAdapter:
             raw_content = resp.json()["message"]["content"]
 
         data = json.loads(raw_content)
+        caption = str(data.get("caption", "Civic grievance visual evidence"))
+        if doc_summaries:
+            caption = f"{caption} | {' | '.join(doc_summaries)}"
         return VisionExtraction(
-            caption=str(data.get("caption", "Civic grievance visual evidence")),
+            caption=caption,
             detected_issue=data.get("detected_issue"),
             hazard_score=float(data.get("hazard_score", 0.0)),
             hazard_category=data.get("hazard_category"),
@@ -500,6 +556,280 @@ class TriageLLMAdapterImpl:
         return str(resp.json()["message"]["content"])
 
 
+class IntakeChatAdapterImpl:
+    """Conversational multi-turn intake manager & post-registration case verifier."""
+
+    def __init__(
+        self,
+        provider: str = "ollama",
+        ollama_base_url: str = "http://localhost:11434",
+        ollama_llm_model: str = "qwen2.5:7b-instruct",
+        openai_base_url: str = "",
+        openai_api_key: str = "",
+        openai_llm_model: str = "",
+    ) -> None:
+        self.provider = provider
+        self.ollama_base_url = ollama_base_url.rstrip("/")
+        self.ollama_llm_model = ollama_llm_model
+        self.openai_base_url = openai_base_url.strip().rstrip("/")
+        self.openai_api_key = openai_api_key.strip()
+        self.openai_llm_model = openai_llm_model.strip()
+
+    def _chat_json(self, sys_prompt: str, user_msg: str, temperature: float = 0.2) -> dict[str, Any]:
+        if self.provider == "openai_compatible":
+            if not self.openai_base_url or not self.openai_llm_model:
+                raise RuntimeError("OPENAI_BASE_URL and OPENAI_LLM_MODEL are required for openai_compatible LLM")
+            headers = {"Authorization": f"Bearer {self.openai_api_key}"} if self.openai_api_key else {}
+            resp = httpx.post(
+                f"{self.openai_base_url}/chat/completions",
+                headers=headers,
+                json={
+                    "model": self.openai_llm_model,
+                    "response_format": {"type": "json_object"},
+                    "temperature": temperature,
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user_msg},
+                    ],
+                },
+                timeout=120.0,
+            )
+            resp.raise_for_status()
+            raw = str(resp.json()["choices"][0]["message"]["content"])
+        else:
+            resp = httpx.post(
+                f"{self.ollama_base_url}/api/chat",
+                json={
+                    "model": self.ollama_llm_model,
+                    "stream": False,
+                    "format": "json",
+                    "options": {"temperature": temperature},
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user_msg},
+                    ],
+                },
+                timeout=180.0,
+            )
+            resp.raise_for_status()
+            raw = str(resp.json()["message"]["content"])
+        return dict(json.loads(raw))
+
+    @traceable(run_type="llm", name="conversational_intake")
+    def evaluate_turn(
+        self,
+        conversation_history: list[dict[str, str]],
+        noted_points: list[str],
+        canonical: dict[str, Any],
+        turn: int,
+    ) -> dict[str, Any]:
+        sys_prompt = (
+            "You are JanSahayak, a warm, empathetic bilingual (English & Hindi) municipal civic grievance intake assistant.\n"
+            "You MUST hold a natural conversation with the citizen, note down every relevant fact they provide across turns, "
+            "and ONLY allow ticket registration when the citizen has described an actual actionable civic issue AND sufficient details + specific location are present, "
+            "OR the citizen explicitly confirms/asks to submit their stated civic complaint.\n"
+            "STRICT RULES:\n"
+            "1. Greetings, small talk, 'hi', 'hii', 'hello', 'namaste', 'ok', 'thanks', or questions about how the system works are NEVER civic complaints! "
+            "Set intent='greeting_or_chitchat' or 'question_only', has_actionable_issue=false, reply warmly, and ask what civic problem they would like to report.\n"
+            "2. Accumulate noted_points across turns as short, clear English bullet facts (preserve prior noted points unless the citizen corrects them).\n"
+            "3. Check has_specific_location carefully: set true ONLY if GPS coordinates were shared (gps_shared=true) OR the citizen specifically stated a locality, street, ward, village, GP, or landmark in conversation. "
+            "Do NOT treat a generic default profile area alone as sufficient if the citizen has not yet mentioned or shared where the issue is.\n"
+            "4. If a civic issue is mentioned but key details (specific location/landmark, what exactly happened, or duration/severity) are missing or ambiguous, set intent='incomplete_complaint'. "
+            "Acknowledge and mention the points noted so far, then ask concise follow-up questions.\n"
+            "5. Set intent='ready_to_register' ONLY when has_actionable_issue=true AND has_specific_location=true AND "
+            "(the issue description + context are clear enough to route cleanly OR user_confirmed_submit=true).\n"
+            "6. If user_confirmed_submit=true and location+issue exist, register even if supporting photo/document isn't uploaded yet, and optionally set needs_post_dispatch_followup=true + recommended_followup_prompt if a photo or document would materially help verification.\n"
+            "7. Always fill BOTH assistant_reply_en (natural English) and assistant_reply_hi (natural Hindi). Keep replies helpful and concise (2-4 sentences). "
+            "CRITICAL SCRIPT RULE: assistant_reply_hi MUST ALWAYS be written strictly in Devanagari Hindi script (देवनागरी लिपि, e.g. 'मुझे समझ आता है कि आपकी बाइक चोरी हो गई है...'), NEVER in Romanized/Latin Hinglish (NEVER 'Mujhe...', 'Aapki...', 'Kripya...') even if the citizen typed in Hinglish!\n"
+            "8. Generate a short 3-6 word topic title (max 48 chars) summarizing the specific civic issue even on incomplete_complaint turns as soon as has_actionable_issue=true, in BOTH English (chat_title_en, e.g. 'Drinking Water Supply Shortage', 'Broken Road Potholes - Ward 12') and Devanagari Hindi (chat_title_hi, e.g. 'पेयजल आपूर्ति की समस्या'). Leave both empty '' ONLY when intent is greeting_or_chitchat or question_only.\n"
+            "Return ONLY valid JSON matching:\n"
+            "{\n"
+            '  "intent": "greeting_or_chitchat" | "question_only" | "incomplete_complaint" | "ready_to_register",\n'
+            '  "has_actionable_issue": boolean,\n'
+            '  "has_specific_location": boolean,\n'
+            '  "user_confirmed_submit": boolean,\n'
+            '  "noted_points": [string, ...],\n'
+            '  "synthesized_issue": string,\n'
+            '  "missing_info": [string, ...],\n'
+            '  "assistant_reply_en": string,\n'
+            '  "assistant_reply_hi": string,\n'
+            '  "chat_title_en": string,\n'
+            '  "chat_title_hi": string,\n'
+            '  "needs_post_dispatch_followup": boolean,\n'
+            '  "recommended_followup_prompt": string or null\n'
+            "}"
+        )
+        payload = {
+            "turn": turn,
+            "conversation_history": conversation_history[-16:],
+            "previous_noted_points": noted_points,
+            "canonical_snapshot": {
+                "merged_description": canonical.get("merged_description") or "",
+                "gps_shared": canonical.get("location") is not None or canonical.get("exif_location") is not None,
+                "location": canonical.get("location"),
+                "ward_or_gp": canonical.get("ward_or_gp"),
+                "landmark": canonical.get("landmark"),
+                "hazard_score": canonical.get("hazard_score") or 0.0,
+                "modality_conflicts": canonical.get("modality_conflicts") or [],
+            },
+        }
+        data = self._chat_json(sys_prompt, json.dumps(payload, ensure_ascii=False), temperature=0.2)
+        eval_obj = IntakeEvaluation.model_validate(data)
+        if eval_obj.assistant_reply_hi and not re.search(r"[\u0900-\u097F]", eval_obj.assistant_reply_hi):
+            eval_obj.assistant_reply_hi = self._ensure_devanagari_hi(eval_obj.assistant_reply_hi)
+        if eval_obj.chat_title_hi and not re.search(r"[\u0900-\u097F]", eval_obj.chat_title_hi):
+            eval_obj.chat_title_hi = self._ensure_devanagari_hi(eval_obj.chat_title_hi)
+        return eval_obj.model_dump()
+
+    def _ensure_devanagari_hi(self, text: str) -> str:
+        """Convert Romanized Hinglish or English text into natural Devanagari Hindi script for TTS compatibility."""
+        cleaned = text.strip()
+        if not cleaned or re.search(r"[\u0900-\u097F]", cleaned):
+            return cleaned
+        try:
+            sys_prompt = (
+                "Convert the input text into natural Hindi written STRICTLY in Devanagari script (देवनागरी लिपि). "
+                "Do NOT use any Romanized/Latin Hindi words (no Hinglish). "
+                'Return ONLY valid JSON: {"hi": string}.'
+            )
+            res = self._chat_json(sys_prompt, cleaned, temperature=0.1)
+            hi = str(res.get("hi") or "").strip()
+            return hi if re.search(r"[\u0900-\u097F]", hi) else cleaned
+        except Exception:
+            return cleaned
+
+    @traceable(run_type="llm", name="craft_followup_demand")
+    def craft_followup_demand(
+        self,
+        case_summary: str,
+        raw_instruction: str,
+        requested_items: list[str],
+    ) -> dict[str, str]:
+        sys_prompt = (
+            "You are JanSahayak, acting on behalf of the assigned Municipal Officer to ask a citizen for specific follow-up details or documents on an existing registered complaint.\n"
+            "Produce polite, clear, direct messages in BOTH English ('en') and Devanagari Hindi script ('hi', STRICTLY देवनागरी लिपि, never Romanized Hinglish) demanding ONLY the exact requested information/document.\n"
+            'Return ONLY JSON: {"en": string, "hi": string}.'
+        )
+        payload = {
+            "case_summary": case_summary,
+            "official_instruction": raw_instruction,
+            "requested_items": requested_items,
+        }
+        try:
+            data = self._chat_json(sys_prompt, json.dumps(payload, ensure_ascii=False), temperature=0.2)
+            en = str(data.get("en") or "").strip() or raw_instruction
+            hi = str(data.get("hi") or "").strip() or en
+            if not re.search(r"[\u0900-\u097F]", hi):
+                hi = self._ensure_devanagari_hi(hi)
+            return {"en": en, "hi": hi}
+        except Exception:
+            return {"en": raw_instruction, "hi": raw_instruction}
+
+    @traceable(run_type="llm", name="audit_case_completeness")
+    def audit_case_completeness(
+        self,
+        case_summary: str,
+        location_text: str,
+        attachments_count: int,
+        triage_output: dict[str, Any] | None,
+        existing_followups: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        sys_prompt = (
+            "You are the JanSahayak Case Verification Agent reviewing a registered civic grievance.\n"
+            "Decide whether a field team or official genuinely needs any missing specific detail or supporting document/photo from the citizen "
+            "(e.g. exact house/pole/meter number, clearer landmark, photo of hazard/leak/road damage, or utility/ration document) BEFORE work can proceed smoothly.\n"
+            "If existing_followups already requested/received that detail, OR the complaint + location + context already have sufficient specifics for inspection, set needs_followup=false.\n"
+            "Never ask vague questions; demand concrete missing details or documents. Always write prompt_hi STRICTLY in Devanagari Hindi script (देवनागरी लिपि), never Roman Hinglish.\n"
+            'Return ONLY JSON: {"needs_followup": boolean, "requested_items": [string], "prompt_en": string, "prompt_hi": string, "rationale": string}.'
+        )
+        payload = {
+            "case_summary": case_summary,
+            "location_text": location_text,
+            "attachments_count": attachments_count,
+            "triage_output": triage_output or {},
+            "existing_followups": existing_followups,
+        }
+        data = self._chat_json(sys_prompt, json.dumps(payload, ensure_ascii=False), temperature=0.1)
+        audit_obj = FollowupAuditDecision.model_validate(data)
+        if audit_obj.prompt_hi and not re.search(r"[\u0900-\u097F]", audit_obj.prompt_hi):
+            audit_obj.prompt_hi = self._ensure_devanagari_hi(audit_obj.prompt_hi)
+        return audit_obj.model_dump()
+
+    @traceable(run_type="llm", name="craft_resolution_report")
+    def craft_resolution_report(
+        self,
+        case_data: dict[str, Any],
+        resolution_notes: str,
+        operator_id: str,
+    ) -> dict[str, str]:
+        case_id = str(case_data.get("case_id") or "")
+        dept = str(case_data.get("department") or "Municipal Department")
+        service = str(case_data.get("service") or "Civic Service").replace("_", " ")
+        summary = str(case_data.get("issue_summary") or "Civic grievance")
+        loc = str(case_data.get("ward_or_gp") or "Reported location")
+        meta = case_data.get("metadata") or {}
+        officer_notes = list(meta.get("officer_notes") or [])
+        followups = [
+            {
+                "requested_by": f.get("requested_by"),
+                "prompt": f.get("prompt"),
+                "citizen_reply_text": f.get("citizen_reply_text"),
+                "attachments": [a.get("filename") for a in (f.get("citizen_attachments") or [])],
+            }
+            for f in (case_data.get("followups") or [])
+        ]
+
+        closed_by_dm = bool(meta.get("dm_closed"))
+        sys_prompt = (
+            "You are JanSahayak writing a concise, official, empathetic Complaint Resolution Report to notify a citizen that their complaint has been resolved.\n"
+            "Synthesize: (1) Complaint ID, department, issue & location; (2) key review/follow-up steps taken (if any); (3) the official's final resolution summary.\n"
+            "If closed_by_dm is true, state clearly that this is the final decision by the District Magistrate (DM) and the case is now permanently closed.\n"
+            "Keep each report concise (3-5 sentences, clear plain text).\n"
+            "Write 'report_en' in natural English and 'report_hi' STRICTLY in Devanagari Hindi script (देवनागरी लिपि, NEVER Romanized Hinglish).\n"
+            'Return ONLY valid JSON: {"report_en": string, "report_hi": string}.'
+        )
+        payload = {
+            "case_id": case_id,
+            "department": dept,
+            "service": service,
+            "issue_summary": summary,
+            "location": loc,
+            "officer_review_notes": officer_notes,
+            "citizen_followups": followups,
+            "final_resolution_note": resolution_notes,
+            "operator_id": operator_id,
+            "closed_by_dm": closed_by_dm,
+        }
+        try:
+            data = self._chat_json(sys_prompt, json.dumps(payload, ensure_ascii=False), temperature=0.2)
+            report_en = str(data.get("report_en") or "").strip()
+            report_hi = str(data.get("report_hi") or "").strip()
+            if not report_en:
+                prefix_en = "District Magistrate (DM) Final Resolution — " if closed_by_dm else ""
+                report_en = (
+                    f"{prefix_en}Complaint {case_id} ({dept}) regarding '{summary}' at {loc} has been resolved. "
+                    f"Resolution summary: {resolution_notes}"
+                )
+            if not report_hi:
+                prefix_hi = "जिलाधिकारी (DM) द्वारा अंतिम निस्तारण — " if closed_by_dm else ""
+                report_hi = (
+                    f"{prefix_hi}शिकायत {case_id} ({dept}) का निस्तारण कर दिया गया है। "
+                    f"अधिकारी समाधान विवरण: {resolution_notes}"
+                )
+            if not re.search(r"[\u0900-\u097F]", report_hi):
+                report_hi = self._ensure_devanagari_hi(report_hi)
+            return {"report_en": report_en, "report_hi": report_hi}
+        except Exception:
+            fallback_en = (
+                f"Your complaint {case_id} ({dept}) regarding '{summary}' has been marked resolved. "
+                f"Resolution note: {resolution_notes}"
+            )
+            fallback_hi = self._ensure_devanagari_hi(
+                f"आपकी शिकायत {case_id} ({dept}) का निस्तारण कर दिया गया है। समाधान विवरण: {resolution_notes}"
+            )
+            return {"report_en": fallback_en, "report_hi": fallback_hi}
+
+
 class SentenceTransformerEmbeddingAdapter:
     """Real local dense vector embeddings via sentence-transformers (384-d)."""
 
@@ -511,7 +841,11 @@ class SentenceTransformerEmbeddingAdapter:
     def _get_model(self) -> Any:
         if self._model is None:
             from sentence_transformers import SentenceTransformer
-            self._model = SentenceTransformer(self.model_name)
+
+            try:
+                self._model = SentenceTransformer(self.model_name, local_files_only=True)
+            except Exception:
+                self._model = SentenceTransformer(self.model_name)
         return self._model
 
     @traceable(run_type="embedding", name="sentence_transformer_embed")

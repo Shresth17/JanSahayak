@@ -18,10 +18,15 @@ from jansahayak.storage.base import (
     URGENCY_RANK,
     URGENCY_SLA_CAP,
     FoldResult,
+    apply_closure_verification_reset,
+    apply_resolution_feedback,
+    bump_urgency_tier_and_score,
     compute_effective_aging,
     compute_escalated_urgency,
     compute_priority_score,
     max_urgency,
+    prepare_case_status_update,
+    resolve_daily_increment,
     score_to_urgency_tier,
 )
 
@@ -419,7 +424,12 @@ class PostgresCaseRepository:
         score = min(100.0, max(1.0, round(float(urgency_score if urgency_score is not None else URGENCY_DEFAULT_SCORE.get(urgency, 45.0)), 2)))
         eff_urgency = max_urgency(urgency, score_to_urgency_tier(score))
         base_prio = URGENCY_BASE_PRIORITY.get(eff_urgency, 2.0)
-        inc = round(float(daily_urgency_increment if daily_urgency_escalation else 0.0), 2)
+        inc = resolve_daily_increment(daily_urgency_escalation, daily_urgency_increment)
+        effective_reason = escalation_reason or (
+            None
+            if daily_urgency_escalation
+            else "Default anti-starvation daily aging (+1.0/day while unseen)."
+        )
         vec_str = _vec_literal(embedding)
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
@@ -446,7 +456,7 @@ class PostgresCaseRepository:
                     score,
                     daily_urgency_escalation,
                     inc,
-                    escalation_reason,
+                    effective_reason,
                     sla_hours,
                     ward_or_gp,
                     lon,
@@ -470,8 +480,10 @@ class PostgresCaseRepository:
         status: str,
         operator_id: str,
         notes: str | None = None,
+        actor_role: str = "DEPARTMENT_OFFICER",
     ) -> dict[str, Any] | None:
         now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT * FROM master_cases WHERE case_id = %s", (case_id,))
             row = cur.fetchone()
@@ -489,35 +501,275 @@ class PostgresCaseRepository:
                 now=now,
             )
 
-            if status in ("IN_PROGRESS", "CLOSED"):
+            meta = dict(row.get("metadata_json") or {})
+            effective_status, next_esc, next_queue, meta, dm_event = prepare_case_status_update(
+                case_id=case_id,
+                department=str(row["department"]),
+                old_status=str(row["status"]),
+                requested_status=status,
+                current_escalation=int(row["escalation_level"] or 0),
+                current_queue=row.get("assigned_queue"),
+                meta=meta,
+                operator_id=operator_id,
+                actor_role=actor_role,
+                notes=notes,
+                now_iso=now_iso,
+            )
+
+            if effective_status in ("IN_PROGRESS", "CLOSED"):
                 cur.execute(
                     """
                     UPDATE master_cases
-                    SET status = %s, urgency = %s, urgency_score = %s,
+                    SET status = %s, escalation_level = %s, assigned_queue = %s,
+                        urgency = %s, urgency_score = %s,
                         work_started_at = COALESCE(work_started_at, NOW()),
                         closed_at = CASE WHEN %s = 'CLOSED' THEN NOW() ELSE NULL END,
+                        metadata_json = %s::jsonb,
                         updated_at = NOW()
                     WHERE case_id = %s
                     """,
-                    (status, eff_urgency, eff_score, status, case_id),
+                    (effective_status, next_esc, next_queue, eff_urgency, eff_score, effective_status, json.dumps(meta), case_id),
+                )
+            elif effective_status == "ESCALATED_DM":
+                cur.execute(
+                    """
+                    UPDATE master_cases
+                    SET status = %s, escalation_level = %s, assigned_queue = %s,
+                        urgency = %s, urgency_score = %s,
+                        work_started_at = CASE WHEN %s = 'UNDER_REVIEW' THEN COALESCE(work_started_at, NOW()) ELSE NULL END,
+                        aging_anchor_at = NOW(), closed_at = NULL,
+                        metadata_json = %s::jsonb, updated_at = NOW()
+                    WHERE case_id = %s
+                    """,
+                    (effective_status, next_esc, next_queue, eff_urgency, eff_score, str(meta.get("dm_review_status") or ""), json.dumps(meta), case_id),
                 )
             else:
                 cur.execute(
                     """
                     UPDATE master_cases
-                    SET status = %s, urgency = %s, urgency_score = %s,
+                    SET status = %s, escalation_level = %s, assigned_queue = %s,
+                        urgency = %s, urgency_score = %s,
                         work_started_at = NULL, aging_anchor_at = NOW(),
-                        closed_at = NULL, updated_at = NOW()
+                        closed_at = NULL, metadata_json = %s::jsonb, updated_at = NOW()
                     WHERE case_id = %s
                     """,
-                    (status, eff_urgency, eff_score, case_id),
+                    (effective_status, next_esc, next_queue, eff_urgency, eff_score, json.dumps(meta), case_id),
+                )
+            if dm_event:
+                ev_type, ev_sev, ev_sum, ev_pay = dm_event
+                cur.execute(
+                    """
+                    INSERT INTO dm_audit_feed (event_id, case_id, event_type, severity, summary, payload_json)
+                    VALUES (%s, %s, %s, %s, %s, %s::jsonb)
+                    """,
+                    (f"DMA-{uuid.uuid4().hex[:10].upper()}", case_id, ev_type, ev_sev, ev_sum, json.dumps(ev_pay)),
                 )
         self.append_audit_ledger(
             thread_id=f"official-{operator_id}",
             case_id=case_id,
-            node_name="OFFICIAL_PORTAL",
-            action=f"STATUS_UPDATED_{status}",
-            details={"operator_id": operator_id, "notes": notes, "urgency_score": eff_score},
+            node_name="DM_PORTAL" if actor_role.upper() == "DM" else "OFFICIAL_PORTAL",
+            action=f"STATUS_UPDATED_{effective_status}",
+            details={"operator_id": operator_id, "actor_role": actor_role, "notes": notes, "urgency_score": eff_score},
+        )
+        return self.get_case(case_id)
+
+    def add_officer_note(
+        self,
+        case_id: str,
+        operator_id: str,
+        note: str,
+        actor_role: str = "DEPARTMENT_OFFICER",
+    ) -> dict[str, Any] | None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        cleaned = note.strip()
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM master_cases WHERE case_id = %s", (case_id,))
+            row = cur.fetchone()
+            if not row:
+                return None
+            meta = dict(row.get("metadata_json") or {})
+            is_dm_locked = (
+                str(row["status"]) == "ESCALATED_DM"
+                or bool(meta.get("escalated_to_dm"))
+                or bool(meta.get("dm_closed"))
+                or bool(meta.get("reopen_locked"))
+            )
+            if is_dm_locked and actor_role.upper() != "DM":
+                raise PermissionError(
+                    "Case is under District Magistrate (DM) control; department officers cannot add notes."
+                )
+            officer_notes = list(meta.get("officer_notes") or [])
+            officer_notes.append(
+                {
+                    "note_id": f"NOTE-{uuid.uuid4().hex[:8].upper()}",
+                    "operator_id": operator_id,
+                    "role": "DM" if actor_role.upper() == "DM" else "DEPARTMENT_OFFICER",
+                    "note": cleaned,
+                    "status": str(row["status"]),
+                    "created_at": now_iso,
+                }
+            )
+            meta["officer_notes"] = officer_notes
+            cur.execute(
+                "UPDATE master_cases SET metadata_json = %s::jsonb, updated_at = NOW() WHERE case_id = %s",
+                (json.dumps(meta), case_id),
+            )
+        self.append_audit_ledger(
+            thread_id=f"official-{operator_id}",
+            case_id=case_id,
+            node_name="DM_PORTAL" if actor_role.upper() == "DM" else "OFFICIAL_PORTAL",
+            action="OFFICER_NOTE_SAVED",
+            details={"operator_id": operator_id, "actor_role": actor_role, "note": cleaned},
+        )
+        return self.get_case(case_id)
+
+    def save_resolution_report(
+        self,
+        case_id: str,
+        operator_id: str,
+        resolution_notes: str,
+        report_en: str,
+        report_hi: str,
+    ) -> dict[str, Any] | None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM master_cases WHERE case_id = %s", (case_id,))
+            row = cur.fetchone()
+            if not row:
+                return None
+            meta = dict(row.get("metadata_json") or {})
+            meta["resolution_notes"] = resolution_notes
+            round_num = max(1, int((meta.get("citizen_verification") or {}).get("round") or 1))
+            meta["resolution_report"] = {
+                "report_en": report_en,
+                "report_hi": report_hi,
+                "resolution_notes": resolution_notes,
+                "operator_id": operator_id,
+                "round": round_num,
+                "generated_at": now_iso,
+            }
+            cur.execute(
+                "UPDATE master_cases SET metadata_json = %s::jsonb, updated_at = NOW() WHERE case_id = %s",
+                (json.dumps(meta), case_id),
+            )
+        self.append_audit_ledger(
+            thread_id=f"resolution-{operator_id}",
+            case_id=case_id,
+            node_name="RESOLUTION_AGENT",
+            action="RESOLUTION_REPORT_GENERATED",
+            details={"operator_id": operator_id, "report_en": report_en, "round": round_num},
+        )
+        return self.get_case(case_id)
+
+    def record_citizen_resolution_feedback(
+        self,
+        case_id: str,
+        decision: str,
+        comment: str | None = None,
+        citizen_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM master_cases WHERE case_id = %s", (case_id,))
+            row = cur.fetchone()
+            if not row:
+                return None
+
+            stored_score = float(row["urgency_score"] or URGENCY_DEFAULT_SCORE.get(str(row["urgency"]), 45.0))
+            eff_score, eff_urgency, _, _ = compute_effective_aging(
+                stored_score=stored_score,
+                stored_urgency=str(row["urgency"]),
+                status=str(row["status"]),
+                daily_escalation=bool(row["daily_urgency_escalation"]),
+                daily_increment=float(row["daily_urgency_increment"] or 0.0),
+                aging_anchor_at=row.get("aging_anchor_at") or row.get("created_at"),
+                now=now,
+            )
+            meta = dict(row.get("metadata_json") or {})
+            meta, next_status, next_esc, v_status, audit_action, escalated_to_dm = apply_resolution_feedback(
+                meta=meta,
+                current_escalation=int(row["escalation_level"] or 0),
+                current_queue=row.get("assigned_queue"),
+                decision=decision,
+                comment=comment,
+                citizen_id=citizen_id,
+                now_iso=now_iso,
+            )
+            next_queue = row.get("assigned_queue")
+            next_sla = int(row.get("sla_hours") or 48)
+            if decision == "REOPEN":
+                if escalated_to_dm:
+                    eff_score, eff_urgency = bump_urgency_tier_and_score(
+                        eff_score,
+                        eff_urgency,
+                        min_tier="P0",
+                        min_boost=15.0,
+                    )
+                    next_sla = min(next_sla, 6)
+                    next_queue = "DM_ESCALATION_DESK"
+                    cur.execute(
+                        """
+                        INSERT INTO dm_audit_feed (event_id, case_id, event_type, severity, summary, payload_json)
+                        VALUES (%s, %s, 'REPEAT_NEGATIVE_FEEDBACK_DM_ESCALATION', 'CRITICAL', %s, %s::jsonb)
+                        """,
+                        (
+                            f"DMA-{uuid.uuid4().hex[:10].upper()}",
+                            case_id,
+                            f"Case {case_id} ({row['department']}) escalated to DM after 2nd citizen negative feedback.",
+                            json.dumps(
+                                {
+                                    "comment": comment,
+                                    "reopen_count": meta["citizen_verification"]["reopen_count"],
+                                    "previous_resolver": meta["citizen_verification"].get("resolved_by_operator_id"),
+                                }
+                            ),
+                        ),
+                    )
+                else:
+                    eff_score, eff_urgency = bump_urgency_tier_and_score(
+                        eff_score,
+                        eff_urgency,
+                        min_tier="P1",
+                        min_boost=15.0,
+                    )
+                    next_sla = min(next_sla, 12)
+                cur.execute(
+                    """
+                    UPDATE master_cases
+                    SET status = %s, escalation_level = %s, assigned_queue = %s, sla_hours = %s,
+                        urgency = %s, urgency_score = %s,
+                        work_started_at = NULL, aging_anchor_at = NOW(),
+                        closed_at = NULL, metadata_json = %s::jsonb, updated_at = NOW()
+                    WHERE case_id = %s
+                    """,
+                    (next_status, next_esc, next_queue, next_sla, eff_urgency, eff_score, json.dumps(meta), case_id),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE master_cases
+                    SET status = %s, escalation_level = %s, urgency = %s, urgency_score = %s,
+                        work_started_at = COALESCE(work_started_at, NOW()),
+                        closed_at = COALESCE(closed_at, NOW()),
+                        metadata_json = %s::jsonb, updated_at = NOW()
+                    WHERE case_id = %s
+                    """,
+                    (next_status, next_esc, eff_urgency, eff_score, json.dumps(meta), case_id),
+                )
+        self.append_audit_ledger(
+            thread_id=f"citizen-feedback-{case_id}",
+            case_id=case_id,
+            node_name="CITIZEN_PORTAL",
+            action=audit_action,
+            details={
+                "decision": decision,
+                "verification_status": v_status,
+                "escalated_to_dm": escalated_to_dm,
+                "routed_to_operator": meta["citizen_verification"].get("routed_to_operator"),
+                "comment": comment,
+                "citizen_id": citizen_id,
+            },
         )
         return self.get_case(case_id)
 
@@ -639,7 +891,7 @@ class PostgresCaseRepository:
         stored_urgency = str(item.get("urgency") or "P2")
         stored_score = float(item.get("urgency_score") if item.get("urgency_score") is not None else URGENCY_DEFAULT_SCORE.get(stored_urgency, 45.0))
         daily_esc = bool(item.get("daily_urgency_escalation"))
-        daily_inc = float(item.get("daily_urgency_increment") or 0.0)
+        daily_inc = resolve_daily_increment(daily_esc, float(item.get("daily_urgency_increment") or 0.0))
         anchor = item.get("aging_anchor_at") or item.get("created_at")
         eff_score, eff_urgency, days_unseen, daily_added = compute_effective_aging(
             stored_score=stored_score,
@@ -656,6 +908,7 @@ class PostgresCaseRepository:
         item["base_urgency_score"] = round(stored_score, 2)
         item["daily_urgency_escalation"] = daily_esc
         item["daily_urgency_increment"] = daily_inc
+        item["anti_starvation_default"] = not daily_esc
         item["days_unseen"] = days_unseen
         item["daily_urgency_added"] = daily_added
         return item
@@ -716,6 +969,8 @@ class PostgresCaseRepository:
             active = cur.fetchone()["cnt"]
             cur.execute("SELECT COUNT(*) AS cnt FROM master_cases WHERE status = 'REOPENED_L2'")
             reopened = cur.fetchone()["cnt"]
+            cur.execute("SELECT COUNT(*) AS cnt FROM master_cases WHERE status = 'ESCALATED_DM'")
+            dm_escalated = cur.fetchone()["cnt"]
             cur.execute("SELECT COUNT(*) AS cnt FROM p0_incidents")
             p0s = cur.fetchone()["cnt"]
             cur.execute("SELECT COUNT(*) AS cnt FROM dispatch_events")
@@ -727,9 +982,154 @@ class PostgresCaseRepository:
         return {
             "total_master_cases": total,
             "active_master_cases": active,
-            "reopened_l2_cases": reopened,
+            "reopened_l2_cases": reopened + dm_escalated,
+            "dm_escalated_cases": dm_escalated,
             "p0_incidents": p0s,
             "total_dispatches": dispatches,
             "by_department": depts,
             "by_urgency": urgencies,
         }
+
+    def _ensure_followup_table(self, cur: Any) -> None:
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS citizen_followups (
+                request_id TEXT PRIMARY KEY,
+                case_id TEXT NOT NULL,
+                requested_by TEXT NOT NULL,
+                operator_id TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                prompt_hi TEXT NOT NULL DEFAULT '',
+                requested_items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                citizen_reply_text TEXT,
+                citizen_attachments_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                fulfilled_at TIMESTAMPTZ
+            )
+            """
+        )
+
+    def list_case_followups(self, case_id: str) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            self._ensure_followup_table(cur)
+            cur.execute(
+                "SELECT * FROM citizen_followups WHERE case_id = %s ORDER BY created_at ASC",
+                (case_id,),
+            )
+            rows = []
+            for r in cur.fetchall():
+                rows.append(
+                    {
+                        "request_id": r["request_id"],
+                        "case_id": r["case_id"],
+                        "requested_by": r["requested_by"],
+                        "operator_id": r["operator_id"],
+                        "prompt": r["prompt"],
+                        "prompt_hi": r["prompt_hi"] or r["prompt"],
+                        "requested_items": list(r.get("requested_items_json") or []),
+                        "status": r["status"],
+                        "citizen_reply_text": r["citizen_reply_text"],
+                        "citizen_attachments": list(r.get("citizen_attachments_json") or []),
+                        "created_at": str(r["created_at"]),
+                        "fulfilled_at": str(r["fulfilled_at"]) if r.get("fulfilled_at") else None,
+                    }
+                )
+            return rows
+
+    def create_followup_request(
+        self,
+        case_id: str,
+        requested_by: str,
+        operator_id: str,
+        prompt: str,
+        prompt_hi: str = "",
+        requested_items: list[str] | None = None,
+    ) -> dict[str, Any] | None:
+        req_id = f"REQ-{uuid.uuid4().hex[:10].upper()}"
+        with self._connect() as conn, conn.cursor() as cur:
+            self._ensure_followup_table(cur)
+            cur.execute("SELECT case_id FROM master_cases WHERE case_id = %s", (case_id,))
+            if not cur.fetchone():
+                return None
+            cur.execute(
+                """
+                INSERT INTO citizen_followups (
+                    request_id, case_id, requested_by, operator_id,
+                    prompt, prompt_hi, requested_items_json, status
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, 'PENDING')
+                RETURNING *
+                """,
+                (req_id, case_id, requested_by, operator_id, prompt, prompt_hi or prompt, json.dumps(requested_items or [])),
+            )
+            r = cur.fetchone()
+            return {
+                "request_id": r["request_id"],
+                "case_id": r["case_id"],
+                "requested_by": r["requested_by"],
+                "operator_id": r["operator_id"],
+                "prompt": r["prompt"],
+                "prompt_hi": r["prompt_hi"] or r["prompt"],
+                "requested_items": list(r.get("requested_items_json") or []),
+                "status": r["status"],
+                "citizen_reply_text": r["citizen_reply_text"],
+                "citizen_attachments": list(r.get("citizen_attachments_json") or []),
+                "created_at": str(r["created_at"]),
+                "fulfilled_at": None,
+            }
+
+    def fulfill_followup_request(
+        self,
+        case_id: str,
+        citizen_text: str | None,
+        attachments: list[dict[str, Any]] | None = None,
+        request_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        att_list = list(attachments or [])
+        with self._connect() as conn, conn.cursor() as cur:
+            self._ensure_followup_table(cur)
+            cur.execute("SELECT * FROM master_cases WHERE case_id = %s", (case_id,))
+            case_row = cur.fetchone()
+            if not case_row:
+                return None
+            cur.execute(
+                "SELECT * FROM citizen_followups WHERE case_id = %s AND status = 'PENDING' ORDER BY created_at DESC LIMIT 1",
+                (case_id,),
+            )
+            target = cur.fetchone()
+            req_id = str(target["request_id"]) if target else f"REQ-{uuid.uuid4().hex[:10].upper()}"
+            if target:
+                cur.execute(
+                    """
+                    UPDATE citizen_followups
+                    SET status = 'FULFILLED', citizen_reply_text = %s, citizen_attachments_json = %s::jsonb, fulfilled_at = NOW()
+                    WHERE request_id = %s RETURNING *
+                    """,
+                    (citizen_text or "", json.dumps(att_list), req_id),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO citizen_followups (
+                        request_id, case_id, requested_by, operator_id,
+                        prompt, prompt_hi, status, citizen_reply_text, citizen_attachments_json, fulfilled_at
+                    ) VALUES (%s, %s, 'citizen', 'citizen', 'Additional details submitted', 'अतिरिक्त जानकारी प्रदान की गई', 'FULFILLED', %s, %s::jsonb, NOW())
+                    RETURNING *
+                    """,
+                    (req_id, case_id, citizen_text or "", json.dumps(att_list)),
+                )
+            r = cur.fetchone()
+            return {
+                "request_id": r["request_id"],
+                "case_id": r["case_id"],
+                "requested_by": r["requested_by"],
+                "operator_id": r["operator_id"],
+                "prompt": r["prompt"],
+                "prompt_hi": r["prompt_hi"] or r["prompt"],
+                "requested_items": list(r.get("requested_items_json") or []),
+                "status": r["status"],
+                "citizen_reply_text": r["citizen_reply_text"],
+                "citizen_attachments": list(r.get("citizen_attachments_json") or []),
+                "created_at": str(r["created_at"]),
+                "fulfilled_at": str(r["fulfilled_at"]) if r.get("fulfilled_at") else None,
+            }

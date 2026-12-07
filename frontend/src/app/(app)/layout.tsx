@@ -4,15 +4,21 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileText, LogOut, MessageSquare, User } from "lucide-react";
+import { Bell, FileText, LogOut, MessageSquare, User } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { z } from "zod";
 import { AppError } from "@/core/api/errors";
 import { apiFetch, setSessionExpiredListener } from "@/core/api/http";
-import { MeResponseSchema, type MeResponse } from "@/core/api/schemas";
+import {
+  MeResponseSchema,
+  NotificationsListResponseSchema,
+  type MeResponse,
+  type PortalNotification,
+} from "@/core/api/schemas";
 import { usePortalConfig } from "@/shared/hooks/usePortalConfig";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
 import { resolveLocalizedText } from "@/shared/i18n/registry";
+import { Alert } from "@/shared/ui/Alert";
 import { Badge } from "@/shared/ui/Badge";
 import { memoryOutboxStore, useAudioPlaybackStore, useChatStore } from "@/features/chat";
 import { Button } from "@/shared/ui/Button";
@@ -77,6 +83,67 @@ export default function ProtectedAppLayout({
       redirectToLogin();
     }
   }, [error, redirectToLogin]);
+
+  const [notifOpen, setNotifOpen] = React.useState(false);
+  const notifContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const prevUnreadRef = React.useRef<number>(0);
+
+  const notificationsQuery = useQuery({
+    queryKey: ["citizen-notifications"],
+    enabled: Boolean(me),
+    queryFn: () => apiFetch("/api/notifications", NotificationsListResponseSchema),
+    refetchInterval: 4000,
+    staleTime: 0,
+  });
+
+  const notifications = notificationsQuery.data?.items ?? [];
+  const unreadNotifications = notifications.filter((n) => !n.read);
+  const unreadCount = notificationsQuery.data?.unread_count ?? unreadNotifications.length;
+  const latestUnread = unreadNotifications[0];
+
+  React.useEffect(() => {
+    if (unreadCount > prevUnreadRef.current) {
+      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      void queryClient.invalidateQueries({ queryKey: ["conversation-messages"] });
+    }
+    prevUnreadRef.current = unreadCount;
+  }, [unreadCount, queryClient]);
+
+  React.useEffect(() => {
+    if (!notifOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (notifContainerRef.current && !notifContainerRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onOutside);
+    return () => document.removeEventListener("mousedown", onOutside);
+  }, [notifOpen]);
+
+  const handleOpenNotification = async (notif: PortalNotification) => {
+    setNotifOpen(false);
+    try {
+      await apiFetch("/api/notifications/read", NotificationsListResponseSchema, {
+        method: "POST",
+        body: { notificationId: notif.id },
+      });
+      await queryClient.invalidateQueries({ queryKey: ["citizen-notifications"] });
+      await queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      await queryClient.invalidateQueries({
+        queryKey: ["conversation-messages", notif.conversation_id],
+      });
+    } finally {
+      router.push(`/c/${notif.conversation_id}`);
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    await apiFetch("/api/notifications/read", NotificationsListResponseSchema, {
+      method: "POST",
+      body: { all: true },
+    });
+    await queryClient.invalidateQueries({ queryKey: ["citizen-notifications"] });
+  };
 
   const handleLogout = async () => {
     try {
@@ -173,6 +240,88 @@ export default function ProtectedAppLayout({
           </nav>
 
           <div className="flex items-center gap-2">
+            <div ref={notifContainerRef} className="relative">
+              <button
+                type="button"
+                aria-label={t("nav.notifications")}
+                aria-expanded={notifOpen}
+                onClick={() => setNotifOpen((v) => !v)}
+                className="relative inline-flex min-h-10 min-w-10 items-center justify-center rounded-xl text-ink-secondary hover:bg-surface-muted hover:text-ink cursor-pointer"
+              >
+                <Bell className="h-5 w-5" aria-hidden="true" />
+                {unreadCount > 0 ? (
+                  <span className="absolute end-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold text-white">
+                    {unreadCount}
+                  </span>
+                ) : null}
+              </button>
+
+              {notifOpen ? (
+                <div
+                  role="region"
+                  aria-label={t("nav.notifications")}
+                  className="absolute end-0 top-12 z-50 w-80 max-w-[90vw] rounded-2xl border border-border-subtle bg-surface p-3 shadow-xl"
+                >
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-ink">{t("nav.notifications")}</span>
+                    {unreadCount > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleMarkAllRead()}
+                        className="text-xs font-semibold text-primary hover:underline cursor-pointer"
+                      >
+                        {t("nav.markAllRead")}
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {notifications.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-ink-muted">
+                      {t("nav.noNotifications")}
+                    </p>
+                  ) : (
+                    <div className="max-h-72 space-y-2 overflow-y-auto">
+                      {notifications.map((n) => {
+                        const titleText = n.title_i18n
+                          ? resolveLocalizedText(n.title_i18n, locale) || n.title
+                          : n.title;
+                        const bodyText = n.message_i18n
+                          ? resolveLocalizedText(n.message_i18n, locale) || n.message
+                          : n.message;
+                        return (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => void handleOpenNotification(n)}
+                            className={cn(
+                              "flex w-full flex-col items-start gap-1 rounded-xl border p-2.5 text-start text-xs transition-colors cursor-pointer",
+                              n.read
+                                ? "border-border-subtle bg-canvas text-ink-secondary"
+                                : "border-warning/40 bg-warning-soft/40 text-ink",
+                            )}
+                          >
+                            <div className="flex w-full items-center justify-between gap-2">
+                              <span className="font-bold">{titleText}</span>
+                              {!n.read ? (
+                                <Badge variant="warning">{t("nav.actionNeeded")}</Badge>
+                              ) : null}
+                            </div>
+                            <p className="line-clamp-2 text-ink-secondary">{bodyText}</p>
+                            <span className="text-[11px] font-semibold text-primary">
+                              {n.requested_by === "resolution"
+                                ? t("nav.viewResolutionReport")
+                                : t("nav.openUnlockedChat")}{" "}
+                              -&gt;
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </div>
+
             <LanguageSwitcher
               supportedCodes={config?.supportedLanguages}
               onLocaleChange={(nextLocale) => {
@@ -218,6 +367,35 @@ export default function ProtectedAppLayout({
           })}
         </nav>
       </header>
+
+      {latestUnread ? (
+        <div className="border-b border-warning/30 bg-warning-soft/60 px-3 py-2 sm:px-4">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 text-xs">
+            <Alert tone="warning" className="flex-1 border-0 bg-transparent p-0 text-xs">
+              <span className="font-bold">
+                {latestUnread.title_i18n
+                  ? resolveLocalizedText(latestUnread.title_i18n, locale) || latestUnread.title
+                  : latestUnread.title}
+                :
+              </span>{" "}
+              <span>
+                {latestUnread.message_i18n
+                  ? resolveLocalizedText(latestUnread.message_i18n, locale) || latestUnread.message
+                  : latestUnread.message}
+              </span>
+            </Alert>
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => void handleOpenNotification(latestUnread)}
+            >
+              {latestUnread.requested_by === "resolution"
+                ? t("nav.viewResolutionReport")
+                : t("nav.openUnlockedChat")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       <main id="main-content" className="mx-auto w-full max-w-6xl flex-1 px-3 py-4 sm:px-4">
         {children}

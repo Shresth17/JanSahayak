@@ -2,12 +2,18 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { Eye, EyeOff, Loader2, ShieldCheck } from "lucide-react";
+import { Building2, Eye, EyeOff, Gavel, Loader2, ShieldCheck } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { z } from "zod";
 import { AppError } from "@/core/api/errors";
 import { apiFetch } from "@/core/api/http";
+import {
+  findPortalBySlugOrDepartment,
+  GOVERNMENT_PORTALS,
+  type GovernmentPortalDef,
+} from "@/core/official/portals";
 import { usePortalConfig } from "@/shared/hooks/usePortalConfig";
+import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
 import { Alert } from "@/shared/ui/Alert";
 import { Badge } from "@/shared/ui/Badge";
 import { Button } from "@/shared/ui/Button";
@@ -18,29 +24,58 @@ import { LanguageSwitcher } from "@/shared/ui/LanguageSwitcher";
 const OfficialLoginResponseSchema = z.object({
   operator_id: z.string(),
   department: z.string(),
+  role: z.string().optional(),
 });
 
-const DEPARTMENT_OPTIONS = [
-  "ALL",
-  "Water Supply & Jal Board",
-  "Electricity & Streetlighting",
-  "Public Works & Roads",
-  "Municipal Sanitation",
-  "Disaster & Structural Safety",
-  "General Municipal Grievance",
-] as const;
-
-export function OfficialLoginView(): React.ReactElement {
+export function OfficialLoginView({
+  initialPortal,
+}: {
+  initialPortal?: string;
+} = {}): React.ReactElement {
   const router = useRouter();
   const t = useTranslations();
+  const locale = usePortalPreferences((s) => s.locale);
   const { data: config } = usePortalConfig();
 
-  const [operatorId, setOperatorId] = React.useState("");
-  const [department, setDepartment] = React.useState<string>("ALL");
+  const initialMatch = React.useMemo(
+    () => findPortalBySlugOrDepartment(initialPortal),
+    [initialPortal],
+  );
+  const [operatorId, setOperatorId] = React.useState(
+    initialMatch?.operatorId ?? "OFF-LKO-01",
+  );
+  const [department, setDepartment] = React.useState<string>(
+    initialMatch?.department ?? "ALL",
+  );
   const [passcode, setPasscode] = React.useState("");
   const [showPasscode, setShowPasscode] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+
+  const signInToPortal = async (opId: string, dept: string, code: string) => {
+    setErrorMsg(null);
+    setSubmitting(true);
+    try {
+      await apiFetch("/api/official/auth/login", OfficialLoginResponseSchema, {
+        method: "POST",
+        body: {
+          operator_id: opId.trim(),
+          passcode: code.trim(),
+          department: dept,
+        },
+      });
+      const portalDef = findPortalBySlugOrDepartment(dept);
+      router.replace(portalDef ? portalDef.href : "/official");
+    } catch (err) {
+      if (err instanceof AppError) {
+        setErrorMsg(err.status === 429 ? t("errors.rateLimited") : t("official.invalidCredentials"));
+      } else {
+        setErrorMsg(t("errors.server"));
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -54,30 +89,26 @@ export function OfficialLoginView(): React.ReactElement {
       setErrorMsg(t("official.invalidCredentials"));
       return;
     }
-    setSubmitting(true);
-    try {
-      await apiFetch("/api/official/auth/login", OfficialLoginResponseSchema, {
-        method: "POST",
-        body: {
-          operator_id: trimmedId,
-          passcode: passcode.trim(),
-          department,
-        },
-      });
-      router.replace("/official");
-    } catch (err) {
-      if (err instanceof AppError) {
-        setErrorMsg(err.status === 429 ? t("errors.rateLimited") : t("official.invalidCredentials"));
-      } else {
-        setErrorMsg(t("errors.server"));
-      }
-    } finally {
-      setSubmitting(false);
+    await signInToPortal(trimmedId, department, passcode);
+  };
+
+  const handleDepartmentChange = (nextDept: string) => {
+    setDepartment(nextDept);
+    const matched = findPortalBySlugOrDepartment(nextDept);
+    if (matched) {
+      setOperatorId(matched.operatorId);
     }
   };
 
+  const handleQuickPortalEnter = (portal: GovernmentPortalDef) => {
+    setDepartment(portal.department);
+    setOperatorId(portal.operatorId);
+    setPasscode("1076");
+    void signInToPortal(portal.operatorId, portal.department, "1076");
+  };
+
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-4 py-8">
+    <main className="mx-auto flex min-h-dvh w-full max-w-2xl flex-col justify-center px-4 py-8">
       <div className="mb-4 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary font-bold text-primary-foreground">
@@ -92,9 +123,39 @@ export function OfficialLoginView(): React.ReactElement {
       </div>
 
       {config?.auth.demoBanner ? (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/30 bg-warning-soft px-3.5 py-2 text-xs text-warning">
-          <span className="font-semibold">{t("official.demoHint")}</span>
-          <Badge variant="warning">{t("app.demoBadge")}</Badge>
+        <div className="mb-4 space-y-2.5 rounded-2xl border border-primary/25 bg-surface p-3.5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-ink">{t("official.quickPortalLaunchTitle")}</span>
+            <Badge variant="warning">{t("official.demoHint")}</Badge>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {GOVERNMENT_PORTALS.map((portal) => {
+              const isDm = portal.role === "DM";
+              return (
+                <button
+                  key={portal.id}
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => handleQuickPortalEnter(portal)}
+                  className={
+                    isDm
+                      ? "flex items-center justify-between gap-2 rounded-xl border border-danger/40 bg-danger/5 px-3 py-2 text-start text-xs transition-colors hover:bg-danger/10 cursor-pointer"
+                      : "flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-canvas px-3 py-2 text-start text-xs transition-colors hover:bg-surface-muted cursor-pointer"
+                  }
+                >
+                  <span className="flex items-center gap-2 font-semibold text-ink">
+                    {isDm ? (
+                      <Gavel className="h-4 w-4 shrink-0 text-danger" aria-hidden="true" />
+                    ) : (
+                      <Building2 className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                    )}
+                    <span>{locale === "hi" ? portal.title_i18n.hi : portal.title_i18n.en}</span>
+                  </span>
+                  <span className="font-mono text-[10px] text-ink-muted">{portal.operatorId}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       ) : null}
 
@@ -112,6 +173,24 @@ export function OfficialLoginView(): React.ReactElement {
             {errorMsg ? <Alert tone="danger">{errorMsg}</Alert> : null}
 
             <div className="space-y-1.5">
+              <label htmlFor="off-department" className="block text-sm font-semibold text-ink">
+                {t("official.departmentSelectLabel")}
+              </label>
+              <select
+                id="off-department"
+                value={department}
+                onChange={(e) => handleDepartmentChange(e.target.value)}
+                className="flex min-h-12 w-full rounded-xl border border-border-strong bg-surface px-3.5 py-2.5 text-base text-ink focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {GOVERNMENT_PORTALS.map((portal) => (
+                  <option key={portal.id} value={portal.department}>
+                    {locale === "hi" ? portal.title_i18n.hi : portal.title_i18n.en}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
               <label htmlFor="off-operator-id" className="block text-sm font-semibold text-ink">
                 {t("official.operatorIdLabel")}
               </label>
@@ -124,24 +203,6 @@ export function OfficialLoginView(): React.ReactElement {
                 placeholder={t("official.operatorIdPlaceholder")}
                 required
               />
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="off-department" className="block text-sm font-semibold text-ink">
-                {t("official.departmentSelectLabel")}
-              </label>
-              <select
-                id="off-department"
-                value={department}
-                onChange={(e) => setDepartment(e.target.value)}
-                className="flex min-h-12 w-full rounded-xl border border-border-strong bg-surface px-3.5 py-2.5 text-base text-ink focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {DEPARTMENT_OPTIONS.map((dept) => (
-                  <option key={dept} value={dept}>
-                    {dept === "ALL" ? t("official.allDesksOption") : dept}
-                  </option>
-                ))}
-              </select>
             </div>
 
             <div className="space-y-1.5">

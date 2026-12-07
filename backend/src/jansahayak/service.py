@@ -137,6 +137,9 @@ class JanSahayakService:
             "pending_interrupt": pending_interrupt,
             "master_case_id": values.get("master_case_id"),
             "case_action": values.get("case_action"),
+            "noted_points": values.get("noted_points") or [],
+            "conversation_history": values.get("conversation_history") or [],
+            "intake_evaluation": values.get("intake_evaluation"),
             "is_p0_emergency": bool(values.get("is_p0_emergency")),
             "escalation_level": int(values.get("escalation_level") or 0),
             "unique_reporter_count": int(values.get("unique_reporter_count") or 0),
@@ -157,6 +160,8 @@ class JanSahayakService:
             "clarify_retries": 0,
             "json_retries": 0,
             "human_verified": False,
+            "conversation_history": [],
+            "noted_points": [],
             "audit_log": [],
         }
         self.graph.invoke(

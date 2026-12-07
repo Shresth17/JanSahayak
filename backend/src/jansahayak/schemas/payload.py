@@ -29,7 +29,9 @@ class AudioInput(BaseModel):
 class VisionInput(BaseModel):
     file_path: str | None = None
     image_b64: str | None = None
-    media_type: Literal["photo", "video"] = "photo"
+    media_type: Literal["photo", "video", "document"] = "photo"
+    filename: str | None = None
+    mime_type: str | None = None
 
     @model_validator(mode="after")
     def require_media_source(self) -> "VisionInput":
@@ -93,6 +95,43 @@ class OperatorHitlResumeRequest(BaseModel):
 
 
 class CaseStatusUpdateRequest(BaseModel):
-    status: Literal["OPEN", "IN_PROGRESS", "CLOSED", "REOPENED_L2"]
+    status: Literal["OPEN", "IN_PROGRESS", "CLOSED", "REOPENED_L2", "ESCALATED_DM"]
     operator_id: str = "official"
+    actor_role: Literal["DEPARTMENT_OFFICER", "DM", "ADMIN"] = "DEPARTMENT_OFFICER"
     resolution_notes: str | None = None
+
+    @model_validator(mode="after")
+    def require_notes_for_closure(self) -> "CaseStatusUpdateRequest":
+        if self.status == "CLOSED":
+            cleaned = (self.resolution_notes or "").strip()
+            if len(cleaned) < 5:
+                raise ValueError(
+                    "resolution_notes (at least 5 characters) is required before marking a complaint CLOSED."
+                )
+            self.resolution_notes = cleaned
+        return self
+
+
+class OfficialNoteRequest(BaseModel):
+    operator_id: str = "official"
+    actor_role: Literal["DEPARTMENT_OFFICER", "DM", "ADMIN"] = "DEPARTMENT_OFFICER"
+    note: str = Field(..., min_length=2, max_length=1500)
+
+
+class OfficialFollowupRequest(BaseModel):
+    operator_id: str = "official"
+    prompt: str = Field(..., min_length=2, max_length=1500)
+    requested_items: list[str] = Field(default_factory=list)
+    let_agent_refine: bool = True
+
+
+class AgentAuditRequest(BaseModel):
+    operator_id: str = "agent-auditor"
+    force_check: bool = False
+
+
+class ResolutionFeedbackRequest(BaseModel):
+    decision: Literal["SATISFIED", "REOPEN", "NEEDS_TIME"]
+    comment: str | None = Field(default=None, max_length=1500)
+    citizen_id: str | None = None
+    language_hint: str | None = None

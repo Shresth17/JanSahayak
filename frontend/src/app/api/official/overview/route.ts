@@ -14,8 +14,15 @@ export async function GET(req: NextRequest) {
     const session = requireOfficialSession(req);
     const requestedDept = req.nextUrl.searchParams.get("department") ?? undefined;
     const status = req.nextUrl.searchParams.get("status") ?? undefined;
-    const scopedDept = session.department !== "ALL" ? session.department : requestedDept;
-    const data = await getOfficialOverview({ department: scopedDept, status });
+    const rawDays = Number(req.nextUrl.searchParams.get("simulate_days") ?? "0");
+    const simulateDays = Number.isFinite(rawDays) && rawDays > 0 ? Math.min(365, Math.floor(rawDays)) : 0;
+    const scopedDept =
+      session.role === "DEPARTMENT_OFFICER"
+        ? session.department
+        : requestedDept && requestedDept !== "all"
+          ? requestedDept
+          : undefined;
+    const data = await getOfficialOverview({ department: scopedDept, status, simulateDays });
     return NextResponse.json(data);
   } catch (err) {
     return errorJsonResponse(err);

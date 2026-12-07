@@ -45,6 +45,10 @@ def make_privacy_router_node(settings: Settings):
             "channel": str(raw.get("channel") or "user_portal"),
             "raw_payload": raw,
             "active_modalities": modalities,
+            # Clear prior turn's modality extractions so subsequent turns process delta-only results cleanly.
+            "audio_result": None,
+            "vision_result": None,
+            "text_result": None,
             "status": "PROCESSING",
             "audit_log": [
                 {

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Camera, Image as ImageIcon, MapPin, X } from "lucide-react";
+import { Camera, FileText, Image as ImageIcon, MapPin, X } from "lucide-react";
 import type { GeoPoint, PortalConfig } from "@/core/api/schemas";
 import { extractExifGpsFromFile } from "@/core/media/exif";
 import { defaultImageProcessor } from "@/core/media/image";
@@ -198,6 +198,90 @@ function createImagePlugin(params: {
 
 let imagePluginsRegistered = false;
 
+interface DocumentAttachmentMeta {
+  name: string;
+  sizeBytes: number;
+}
+
+function DocumentPreview({
+  a,
+  onRemove,
+}: {
+  a: StagedAttachment<DocumentAttachmentMeta>;
+  onRemove(): void;
+}): React.ReactElement {
+  return (
+    <div className="relative flex h-20 max-w-48 shrink-0 items-center gap-2 rounded-xl border border-border-subtle bg-surface-muted px-3 pe-8">
+      <FileText className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+      <div className="min-w-0">
+        <p className="truncate text-xs font-semibold text-ink">{a.meta.name}</p>
+        <p className="text-[10px] text-ink-muted">
+          {(a.meta.sizeBytes / 1024).toFixed(1)} KB
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={`Remove ${a.file.name}`}
+        className="absolute end-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black"
+      >
+        <X className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
+function createDocumentPlugin(): AttachmentPlugin<DocumentAttachmentMeta> {
+  return {
+    id: "document",
+    labelKey: "chat.attachDocument",
+    icon: FileText,
+    accept: [
+      ".pdf",
+      ".doc",
+      ".docx",
+      ".txt",
+      ".csv",
+      ".xlsx",
+      "application/pdf",
+      "text/plain",
+    ],
+    maxBytes: 10 * 1024 * 1024,
+    maxCount: 3,
+    isEnabled: () => true,
+
+    async acquire(ctx: AcquireCtx) {
+      const remaining = Math.max(0, 3 - ctx.existingCountForPlugin);
+      if (remaining === 0) return [];
+      const picked = await pickFilesViaInput({
+        accept: this.accept,
+        multiple: remaining > 1,
+      });
+      const accepted: StagedAttachment<DocumentAttachmentMeta>[] = [];
+      for (const file of picked.slice(0, remaining)) {
+        if (file.size > this.maxBytes) {
+          throw new Error("errors.payloadTooLarge");
+        }
+        accepted.push({
+          localId: crypto.randomUUID(),
+          pluginId: this.id,
+          file,
+          previewUrl: URL.createObjectURL(file),
+          mimeType: file.type || "application/pdf",
+          meta: { name: file.name, sizeBytes: file.size },
+        });
+      }
+      return accepted;
+    },
+
+    Preview: DocumentPreview,
+
+    appendTo(fd, a) {
+      fd.append("documents", a.file);
+    },
+  };
+}
+
 export function ensureDefaultAttachmentPluginsRegistered(): void {
   if (imagePluginsRegistered) return;
   imagePluginsRegistered = true;
@@ -220,4 +304,6 @@ export function ensureDefaultAttachmentPluginsRegistered(): void {
       multiple: true,
     }),
   );
+
+  registerAttachmentPlugin(createDocumentPlugin());
 }

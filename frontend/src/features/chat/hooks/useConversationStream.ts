@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { defaultChatTransport, type ChatTransport } from "@/core/chat/transport";
 import { useChatStore } from "../stores/chatStore";
 
@@ -9,6 +9,7 @@ export function useConversationStream(
   conversationId: string | undefined,
   transport: ChatTransport = defaultChatTransport,
 ) {
+  const queryClient = useQueryClient();
   const [nextCursor, setNextCursor] = React.useState<string | undefined>(undefined);
   const [isLoadingOlder, setIsLoadingOlder] = React.useState(false);
 
@@ -44,6 +45,9 @@ export function useConversationStream(
       onEvent: (event) => {
         if (event.type === "message" || event.type === "status_update") {
           reconcileMessage(conversationId, event.message);
+          if (event.message.role === "agent" && event.message.status === "delivered") {
+            void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+          }
         } else if (event.type === "pipeline_step") {
           applyPipeline(conversationId, event.message_id, event.steps);
         } else if (event.type === "trace") {
@@ -84,6 +88,7 @@ export function useConversationStream(
     applyPipeline,
     addTrace,
     setConnectionState,
+    queryClient,
   ]);
 
   const loadOlder = React.useCallback(async () => {

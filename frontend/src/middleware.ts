@@ -20,7 +20,12 @@ function isOfficialProtectedPath(pathname: string): boolean {
   if (pathname === "/official/login" || pathname.startsWith("/official/login/")) {
     return false;
   }
-  return pathname === "/official" || pathname.startsWith("/official/");
+  return (
+    pathname === "/official" ||
+    pathname.startsWith("/official/") ||
+    pathname === "/dm" ||
+    pathname.startsWith("/dm/")
+  );
 }
 
 export function middleware(req: NextRequest): NextResponse {
@@ -46,7 +51,14 @@ export function middleware(req: NextRequest): NextResponse {
     }
     const officialLoginUrl = req.nextUrl.clone();
     officialLoginUrl.pathname = "/official/login";
-    officialLoginUrl.search = "";
+    if (pathname === "/dm" || pathname.startsWith("/dm/")) {
+      officialLoginUrl.search = "?portal=dm";
+    } else if (pathname.startsWith("/official/")) {
+      const desk = pathname.slice("/official/".length).split("/")[0];
+      officialLoginUrl.search = desk ? `?portal=${encodeURIComponent(desk)}` : "";
+    } else {
+      officialLoginUrl.search = "";
+    }
     return NextResponse.redirect(officialLoginUrl);
   }
 

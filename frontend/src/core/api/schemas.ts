@@ -165,6 +165,13 @@ export const KnownMessagePartSchema = z.discriminatedUnion("kind", [
     height: z.number().optional(),
   }),
   z.object({
+    kind: z.literal("document"),
+    url: z.string(),
+    name: z.string(),
+    mimeType: z.string().optional(),
+    sizeBytes: z.number().nonnegative().optional(),
+  }),
+  z.object({
     kind: z.literal("audio"),
     url: z.string(),
     durationMs: z.number().nonnegative(),
@@ -180,6 +187,9 @@ export const KnownMessagePartSchema = z.discriminatedUnion("kind", [
     slot: z.string(),
     question: z.string(),
     question_i18n: z.record(z.string(), z.string()).optional(),
+    notedPoints: z.array(z.string()).optional(),
+    requestedBy: z.enum(["agent", "official", "resolution"]).optional(),
+    caseId: z.string().optional(),
     quickReplies: z.array(z.string()).optional(),
     quickReplies_i18n: z.record(z.string(), z.array(z.string())).optional(),
     answered: z.boolean().optional(),
@@ -247,6 +257,7 @@ export const UnknownMessagePartSchema = z
 const KNOWN_MESSAGE_KINDS = new Set([
   "text",
   "image",
+  "document",
   "audio",
   "pipeline_progress",
   "clarifier",
@@ -297,6 +308,7 @@ export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 export const ConversationSummarySchema = z.object({
   id: z.string(),
   title: z.string(),
+  title_i18n: z.record(z.string(), z.string()).optional(),
   created_at: z.string(),
   updated_at: z.string(),
   last_message_preview: z.string().optional(),
@@ -412,6 +424,18 @@ export const TicketDetailSchema = TicketSummarySchema.extend({
   timeline: z.array(TimelineEntrySchema),
   conversationId: z.string().optional(),
   summary: z.string().optional(),
+  verificationState: z
+    .enum(["pending", "verifying", "satisfied", "reopened", "escalated_dm", "dm_closed"])
+    .optional(),
+  reopenLocked: z.boolean().optional(),
+  reopenCount: z.number().int().nonnegative().optional(),
+  resolutionReport: z
+    .object({
+      en: z.string().optional(),
+      hi: z.string().optional(),
+      generatedAt: z.string().optional(),
+    })
+    .optional(),
 });
 export type TicketDetail = z.infer<typeof TicketDetailSchema>;
 
@@ -442,3 +466,24 @@ export const InspectorSnapshotSchema = z.object({
   users: z.array(InspectorUserRowSchema),
 });
 export type InspectorSnapshot = z.infer<typeof InspectorSnapshotSchema>;
+
+export const PortalNotificationSchema = z.object({
+  id: z.string(),
+  conversation_id: z.string(),
+  tracking_id: z.string(),
+  request_id: z.string(),
+  requested_by: z.enum(["official", "agent", "resolution"]),
+  title: z.string(),
+  title_i18n: z.record(z.string(), z.string()).optional(),
+  message: z.string(),
+  message_i18n: z.record(z.string(), z.string()).optional(),
+  read: z.boolean(),
+  created_at: z.string(),
+});
+export type PortalNotification = z.infer<typeof PortalNotificationSchema>;
+
+export const NotificationsListResponseSchema = z.object({
+  items: z.array(PortalNotificationSchema),
+  unread_count: z.number().int().nonnegative(),
+});
+export type NotificationsListResponse = z.infer<typeof NotificationsListResponseSchema>;

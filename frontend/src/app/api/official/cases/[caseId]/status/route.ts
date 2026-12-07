@@ -29,6 +29,7 @@ export async function POST(
     const parsed = OfficialCaseStatusPatchSchema.parse({
       ...(typeof raw === "object" && raw !== null ? raw : {}),
       operator_id: session.operator_id,
+      actor_role: session.role,
     });
     const result = await updateOfficialCaseStatus(caseId, parsed);
     return NextResponse.json(result);

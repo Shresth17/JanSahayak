@@ -5,6 +5,7 @@ import { MessageSquarePlus, MessagesSquare, X } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { ConversationSummary } from "@/core/api/schemas";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
+import { resolveLocalizedText } from "@/shared/i18n/registry";
 import { Button } from "@/shared/ui/Button";
 import { cn } from "@/shared/utils/cn";
 
@@ -89,10 +90,19 @@ export function ConversationDrawer({
               <div className="flex w-full items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 truncate text-sm font-semibold text-ink">
                   <MessagesSquare className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
-                  <span className="truncate">{conv.title}</span>
+                  <span className="truncate">
+                    {conv.title_i18n
+                      ? resolveLocalizedText(conv.title_i18n, locale) || conv.title
+                      : conv.title}
+                  </span>
                 </span>
                 <span className="shrink-0 text-[11px] text-ink-muted">{formattedDate}</span>
               </div>
+              {conv.pending_interrupt_id?.startsWith("followup_") ? (
+                <span className="inline-flex items-center rounded-full bg-warning-soft px-2 py-0.5 text-[10px] font-semibold text-warning">
+                  {t("nav.actionNeeded")}
+                </span>
+              ) : null}
               {conv.last_message_preview ? (
                 <span className="line-clamp-1 text-xs text-ink-muted">
                   {conv.last_message_preview}

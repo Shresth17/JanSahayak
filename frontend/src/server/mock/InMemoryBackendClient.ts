@@ -26,8 +26,9 @@ import type {
   TicketsListResponse,
   TraceStage,
 } from "@/core/api/schemas";
-import { SendMessageMetaSchema } from "@/core/api/schemas";
+import { isMessagePartKind, SendMessageMetaSchema } from "@/core/api/schemas";
 import { buildMockAudioDataUrl } from "./audioSynth";
+import { applyCitizenResolutionDecisionToStore, classifyResolutionDecision } from "@/server/officialSync";
 import { getSamplePortalConfig, type MockCartridgeId } from "./configs";
 import {
   getMockStore,
@@ -363,10 +364,39 @@ export class InMemoryBackendClient implements BackendClient {
     const store = getMockStore();
     const user = this.authenticateAccessToken(accessToken);
     const now = new Date().toISOString();
+
+    const customTitle = title?.trim();
+    if (!customTitle) {
+      const existingEmpty = Array.from(store.conversations.values())
+        .filter(
+          (c) =>
+            c.ownerUserId === user.id &&
+            (store.messages.get(c.summary.id)?.length ?? 0) === 0,
+        )
+        .sort((a, b) => b.summary.updated_at.localeCompare(a.summary.updated_at))[0];
+      if (existingEmpty) {
+        existingEmpty.summary.updated_at = now;
+        existingEmpty.summary.title_i18n = existingEmpty.summary.title_i18n ?? {
+          en: "New complaint",
+          hi: "नई शिकायत",
+        };
+        if (
+          existingEmpty.summary.title === "New request" ||
+          existingEmpty.summary.title === "नई बातचीत" ||
+          existingEmpty.summary.title === "New complaint" ||
+          existingEmpty.summary.title === "नई शिकायत"
+        ) {
+          existingEmpty.summary.title = ctx.locale === "en" ? "New complaint" : "नई शिकायत";
+        }
+        return { conversation: existingEmpty.summary };
+      }
+    }
+
     const id = `conv_${crypto.randomUUID().slice(0, 8)}`;
     const summary: ConversationSummary = {
       id,
-      title: title?.trim() || (ctx.locale === "en" ? "New request" : "नई बातचीत"),
+      title: customTitle || (ctx.locale === "en" ? "New complaint" : "नई शिकायत"),
+      ...(!customTitle ? { title_i18n: { en: "New complaint", hi: "नई शिकायत" } } : {}),
       created_at: now,
       updated_at: now,
       cartridge_id: resolveCartridgeId(ctx),
@@ -474,6 +504,22 @@ export class InMemoryBackendClient implements BackendClient {
       return existingIdem;
     }
 
+    const textVal = body.get("text");
+    const text = typeof textVal === "string" ? textVal.trim() : "";
+
+    const threadMessages = store.messages.get(conversationId) ?? [];
+    const pendingResClarifier = threadMessages
+      .flatMap((m) => m.parts)
+      .find(
+        (p): p is Extract<ChatMessage["parts"][number], { kind: "clarifier" }> =>
+          isMessagePartKind(p, "clarifier") &&
+          !p.answered &&
+          p.interruptId.startsWith("res_feedback_"),
+      );
+    const activeResInterruptId = parsedMeta.interrupt_id?.startsWith("res_feedback_")
+      ? parsedMeta.interrupt_id
+      : pendingResClarifier?.interruptId;
+
     if (parsedMeta.interrupt_id) {
       const intr = store.interrupts.get(parsedMeta.interrupt_id);
       if (intr && intr.resolved) {
@@ -487,20 +533,27 @@ export class InMemoryBackendClient implements BackendClient {
         intr.resolved = true;
         intr.resolvedAt = new Date().toISOString();
         convRecord.summary.pending_interrupt_id = undefined;
-        // Mark the clarifier part on the original message as answered
-        const list = store.messages.get(conversationId) ?? [];
-        for (const m of list) {
-          m.parts = m.parts.map((part) =>
-            part.kind === "clarifier" && part.interruptId === intr.interruptId
-              ? { ...part, answered: true }
-              : part,
-          );
+      }
+      const list = store.messages.get(conversationId) ?? [];
+      for (const m of list) {
+        for (const part of m.parts) {
+          if (
+            isMessagePartKind(part, "clarifier") &&
+            part.interruptId === parsedMeta.interrupt_id
+          ) {
+            if (!intr && part.answered) {
+              throw new AppError({
+                status: 409,
+                code: "INTERRUPT_ALREADY_RESOLVED",
+                messageKey: "chat.clarifierAlreadyResolved",
+              });
+            }
+            part.answered = true;
+          }
         }
       }
     }
 
-    const textVal = body.get("text");
-    const text = typeof textVal === "string" ? textVal.trim() : "";
     const images = body.getAll("images").filter((v): v is File => v instanceof File);
     const audio = body.get("audio");
 
@@ -572,6 +625,25 @@ export class InMemoryBackendClient implements BackendClient {
     const runId = `run_${crypto.randomUUID().slice(0, 8)}`;
     const response: SendMessageResponse = { user_message: userMessage, run_id: runId };
     store.idempotency.set(idemKey, response);
+
+    if (activeResInterruptId) {
+      const match = /^res_feedback_([^_]+)_/.exec(activeResInterruptId);
+      const caseId = pendingResClarifier?.caseId ?? match?.[1];
+      if (caseId) {
+        const classified = classifyResolutionDecision(text);
+        setTimeout(() => {
+          applyCitizenResolutionDecisionToStore({
+            userId: user.id,
+            conversationId,
+            caseId,
+            decision: classified.decision,
+            comment: classified.comment,
+            locale: parsedMeta.locale,
+          });
+        }, 120);
+        return response;
+      }
+    }
 
     // Trigger asynchronous simulated LangGraph pipeline + SSE events
     this.scheduleMockAgentReply({
@@ -1217,5 +1289,36 @@ export class InMemoryBackendClient implements BackendClient {
       store.activeCartridgeId = cartridgeId;
     }
     return getSamplePortalConfig(store.activeCartridgeId);
+  }
+
+  async listNotifications(accessToken: string) {
+    const store = getMockStore();
+    const user = this.authenticateAccessToken(accessToken);
+    const items = [...(store.notifications.get(user.id) ?? [])];
+    const unread_count = items.filter((n) => !n.read).length;
+    return { items, unread_count };
+  }
+
+  async markNotificationsRead(
+    accessToken: string,
+    params: { notificationId?: string; conversationId?: string; all?: boolean },
+  ) {
+    const store = getMockStore();
+    const user = this.authenticateAccessToken(accessToken);
+    const items = store.notifications.get(user.id) ?? [];
+    for (const item of items) {
+      if (
+        params.all ||
+        (params.notificationId && item.id === params.notificationId) ||
+        (params.conversationId && item.conversation_id === params.conversationId)
+      ) {
+        item.read = true;
+      }
+    }
+    store.notifications.set(user.id, items);
+    return {
+      items: [...items],
+      unread_count: items.filter((n) => !n.read).length,
+    };
   }
 }

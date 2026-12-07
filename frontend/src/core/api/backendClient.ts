@@ -8,6 +8,7 @@ import type {
   MePatch,
   MeResponse,
   MessagesListResponse,
+  NotificationsListResponse,
   PortalConfig,
   SendMessageResponse,
   TicketDetail,
@@ -101,6 +102,16 @@ export interface BackendClient {
     trackingId: string,
     ctx: BackendRequestContext,
   ): Promise<TicketDetail>;
+
+  listNotifications?(
+    accessToken: string,
+    ctx: BackendRequestContext,
+  ): Promise<NotificationsListResponse>;
+  markNotificationsRead?(
+    accessToken: string,
+    params: { notificationId?: string; conversationId?: string; all?: boolean },
+    ctx: BackendRequestContext,
+  ): Promise<NotificationsListResponse>;
 
   // Optional mock-only Inspector/Cartridge helpers
   getInspectorSnapshot?(

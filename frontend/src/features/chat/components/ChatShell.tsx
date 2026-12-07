@@ -21,6 +21,7 @@ import { memoryOutboxStore } from "@/core/chat/outbox";
 import { findLatestUnansweredClarifier } from "@/core/chat/reducers";
 import type { LocalChatMessage } from "@/core/chat/types";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
+import { resolveLocalizedText } from "@/shared/i18n/registry";
 import { Alert } from "@/shared/ui/Alert";
 import { Button } from "@/shared/ui/Button";
 import { AttachmentMenu } from "../attachments/AttachmentMenu";
@@ -82,6 +83,8 @@ export function ChatShell({
   const { data: conversationsData } = useQuery({
     queryKey: ["conversations"],
     queryFn: () => apiFetch("/api/conversations", ConversationsListResponseSchema),
+    refetchInterval: 6000,
+    staleTime: 0,
   });
 
   const conversations = conversationsData?.items ?? [];
@@ -131,14 +134,14 @@ export function ChatShell({
     };
   }, [messages, latestClarifier]);
 
-  const ensureConversationId = async (firstTitle?: string): Promise<string> => {
+  const ensureConversationId = async (): Promise<string> => {
     if (activeConversationId) return activeConversationId;
     setCreatingConv(true);
     try {
       const created = await apiFetch(
         "/api/conversations",
         z.object({ conversation: ConversationSummarySchema }),
-        { method: "POST", body: { title: firstTitle?.slice(0, 48) } },
+        { method: "POST", body: {} },
       );
       await queryClient.invalidateQueries({ queryKey: ["conversations"] });
       return created.conversation.id;
@@ -148,6 +151,18 @@ export function ChatShell({
   };
 
   const handleNewComplaint = async () => {
+    if (activeConversationId && messages.length === 0) {
+      setMobileDrawerOpen(false);
+      return;
+    }
+    const existingEmpty = conversations.find(
+      (c) => !c.last_message_preview && !c.pending_interrupt_id && c.id !== activeConversationId,
+    );
+    if (existingEmpty) {
+      setMobileDrawerOpen(false);
+      router.push(`/c/${existingEmpty.id}`);
+      return;
+    }
     setCreatingConv(true);
     try {
       const created = await apiFetch(
@@ -190,7 +205,7 @@ export function ChatShell({
 
     setAttachmentErrorKey(null);
     const hadActiveConv = Boolean(activeConversationId);
-    const targetConvId = await ensureConversationId(textToSend || "Voice/photo report");
+    const targetConvId = await ensureConversationId();
     const clientMsgId = crypto.randomUUID();
     const replyTarget =
       options?.interruptOverride ??
@@ -204,7 +219,19 @@ export function ChatShell({
 
     const optimisticParts: LocalChatMessage["parts"] = [];
     if (textToSend) optimisticParts.push({ kind: "text", text: textToSend, lang: locale });
-    for (const att of attachmentsToSend) optimisticParts.push({ kind: "image", url: att.previewUrl });
+    for (const att of attachmentsToSend) {
+      if (att.pluginId === "document") {
+        optimisticParts.push({
+          kind: "document",
+          url: att.previewUrl,
+          name: att.file.name,
+          mimeType: att.mimeType,
+          sizeBytes: att.file.size,
+        });
+      } else {
+        optimisticParts.push({ kind: "image", url: att.previewUrl });
+      }
+    }
     if (audioToSend) {
       optimisticParts.push({
         kind: "audio",
@@ -335,8 +362,13 @@ export function ChatShell({
               <span>{t("chat.conversations")}</span>
             </Button>
             <h1 className="text-sm font-bold text-ink truncate">
-              {conversations.find((c) => c.id === activeConversationId)?.title ??
-                t("chat.newThreadTitle")}
+              {(() => {
+                const activeConv = conversations.find((c) => c.id === activeConversationId);
+                if (!activeConv) return t("chat.newThreadTitle");
+                return activeConv.title_i18n
+                  ? resolveLocalizedText(activeConv.title_i18n, locale) || activeConv.title
+                  : activeConv.title;
+              })()}
             </h1>
           </div>
           {!isOnline ? (
@@ -425,16 +457,40 @@ export function ChatShell({
             </div>
           </div>
         ) : (
-          <Composer
-            draftText={draftText}
-            onDraftChange={(val) => setDraft(draftKey, val)}
-            onSubmit={() => void sendCompositePayload()}
-            canSend={canSend}
-            isSending={creatingConv}
-            activeClarifier={activeClarifier}
-            onCancelClarifier={
-              activeClarifier ? () => setDismissedClarifierId(activeClarifier.interruptId) : undefined
-            }
+          <div className="contents">
+            {latestClarifier?.interruptId.startsWith("followup_") ? (
+              <div className="border-t border-warning/30 bg-warning-soft/70 px-4 py-2 text-xs font-medium text-warning">
+                {t("chat.chatUnlockedBanner", {
+                  id:
+                    latestClarifier.interruptId.split("_")[1] ??
+                    completedOutcome.trackingId ??
+                    "",
+                })}
+              </div>
+            ) : latestClarifier?.interruptId.startsWith("res_feedback_") ? (
+              <div className="border-t border-info/30 bg-info-soft/70 px-4 py-2 text-xs font-medium text-info">
+                {t("chat.chatResolutionBanner", {
+                  id:
+                    latestClarifier.interruptId.split("_")[2] ??
+                    completedOutcome.trackingId ??
+                    "",
+                })}
+              </div>
+            ) : null}
+            <Composer
+              draftText={draftText}
+              onDraftChange={(val) => setDraft(draftKey, val)}
+              onSubmit={() => void sendCompositePayload()}
+              canSend={canSend}
+              isSending={creatingConv}
+              activeClarifier={activeClarifier}
+              onCancelClarifier={
+                activeClarifier &&
+                !activeClarifier.interruptId.startsWith("followup_") &&
+                !activeClarifier.interruptId.startsWith("res_feedback_")
+                  ? () => setDismissedClarifierId(activeClarifier.interruptId)
+                  : undefined
+              }
             attachmentBar={
               stagedAttachments.length > 0 ||
               hasStagedImage ||
@@ -528,6 +584,7 @@ export function ChatShell({
               </div>
             }
           />
+          </div>
         )}
       </section>
 

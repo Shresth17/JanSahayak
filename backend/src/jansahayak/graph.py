@@ -52,7 +52,7 @@ def build_jansahayak_graph(
     builder.add_node("audio_agent", make_audio_agent_node(adapters))
     builder.add_node("vision_agent", make_vision_agent_node(adapters))
     builder.add_node("text_normalizer", make_text_normalizer_node(adapters))
-    builder.add_node("cross_modal_fusion", make_cross_modal_fusion_node(settings))
+    builder.add_node("cross_modal_fusion", make_cross_modal_fusion_node(settings, adapters))
 
     builder.add_node("p0_fast_path", make_p0_fast_path_node(settings, repo))
     builder.add_node("active_clarification", active_clarification_node)

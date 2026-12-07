@@ -14,6 +14,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       operator_id: session.operator_id,
       department: session.department,
+      role: session.role,
     });
   } catch (err) {
     return errorJsonResponse(err);

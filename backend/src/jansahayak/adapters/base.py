@@ -34,6 +34,41 @@ class EmbeddingAdapter(Protocol):
     def embed(self, text: str) -> list[float]: ...
 
 
+class IntakeChatAdapter(Protocol):
+    """Conversational intake & follow-up demand adapter."""
+
+    def evaluate_turn(
+        self,
+        conversation_history: list[dict[str, str]],
+        noted_points: list[str],
+        canonical: dict[str, Any],
+        turn: int,
+    ) -> dict[str, Any]: ...
+
+    def craft_followup_demand(
+        self,
+        case_summary: str,
+        raw_instruction: str,
+        requested_items: list[str],
+    ) -> dict[str, str]: ...
+
+    def audit_case_completeness(
+        self,
+        case_summary: str,
+        location_text: str,
+        attachments_count: int,
+        triage_output: dict[str, Any] | None,
+        existing_followups: list[dict[str, Any]],
+    ) -> dict[str, Any]: ...
+
+    def craft_resolution_report(
+        self,
+        case_data: dict[str, Any],
+        resolution_notes: str,
+        operator_id: str,
+    ) -> dict[str, str]: ...
+
+
 @dataclass
 class AdapterBundle:
     audio: AudioAdapter
@@ -41,3 +76,4 @@ class AdapterBundle:
     text: TextAdapter
     triage_llm: TriageLLMAdapter
     embeddings: EmbeddingAdapter
+    intake_chat: IntakeChatAdapter | None = None

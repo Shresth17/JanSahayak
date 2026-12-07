@@ -54,6 +54,7 @@ export function useChatOutbox(onConflictError?: (key: string) => void) {
         abortControllersRef.current.delete(clientMsgId);
         reconcileMessage(entry.conversationId, res.user_message);
         void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+        void queryClient.invalidateQueries({ queryKey: ["citizen-notifications"] });
         void queryClient.invalidateQueries({
           queryKey: ["conversation-messages", entry.conversationId],
         });

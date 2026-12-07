@@ -6,7 +6,14 @@ from typing import Any
 
 from jansahayak.rules.ontology import get_hazard_desk_mapping, get_service_policy
 from jansahayak.schemas.triage import RoutingDecision, UrgencyLevel
-from jansahayak.storage.base import URGENCY_DEFAULT_SCORE, URGENCY_SLA_CAP, max_urgency, score_to_urgency_tier
+from jansahayak.storage.base import (
+    DEFAULT_STARVATION_DAILY_INCREMENT,
+    URGENCY_DEFAULT_SCORE,
+    URGENCY_SLA_CAP,
+    max_urgency,
+    resolve_daily_increment,
+    score_to_urgency_tier,
+)
 
 
 def evaluate_routing_rules(state: dict[str, Any]) -> RoutingDecision:
@@ -54,7 +61,7 @@ def evaluate_routing_rules(state: dict[str, Any]) -> RoutingDecision:
     urgency: UrgencyLevel = triage.get("urgency") or "P2"
     urgency_score = float(triage.get("urgency_score") or URGENCY_DEFAULT_SCORE.get(urgency, 45.0))
     daily_esc = bool(triage.get("daily_urgency_escalation", False))
-    daily_inc = float(triage.get("daily_urgency_increment") or 0.0) if daily_esc else 0.0
+    daily_inc = resolve_daily_increment(daily_esc, float(triage.get("daily_urgency_increment") or 0.0))
     esc_reason = triage.get("escalation_reason")
     policy = get_service_policy(department, service)
 
@@ -73,8 +80,16 @@ def evaluate_routing_rules(state: dict[str, Any]) -> RoutingDecision:
             raw_sla = min(raw_sla, int(master_sla))
         if state.get("daily_urgency_escalation") is not None:
             daily_esc = bool(state.get("daily_urgency_escalation"))
-            daily_inc = float(state.get("daily_urgency_increment") or 0.0) if daily_esc else 0.0
+            daily_inc = resolve_daily_increment(
+                daily_esc,
+                float(state.get("daily_urgency_increment") or 0.0),
+            )
             esc_reason = state.get("escalation_reason") or esc_reason
+
+    if not daily_esc and not esc_reason:
+        esc_reason = (
+            f"Default anti-starvation daily aging (+{DEFAULT_STARVATION_DAILY_INCREMENT}/day while unseen)."
+        )
 
     urgency_score = min(100.0, max(1.0, round(urgency_score, 2)))
     urgency = max_urgency(urgency, score_to_urgency_tier(urgency_score))  # type: ignore[assignment]
@@ -98,6 +113,8 @@ def evaluate_routing_rules(state: dict[str, Any]) -> RoutingDecision:
 
     if daily_esc:
         policy_tags.append("DAILY_AGING_ENABLED")
+    else:
+        policy_tags.append("ANTI_STARVATION_AGING")
 
     master_case_id = str(state.get("master_case_id") or "CASE-UNASSIGNED")
     return RoutingDecision(

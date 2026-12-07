@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Protocol
@@ -43,6 +44,21 @@ URGENCY_SLA_CAP: dict[str, int] = {
     "P2": 72,
     "P3": 168,
 }
+
+# Small daily increment applied when no explicit deterioration escalation is set so older complaints
+# never starve permanently beneath newly filed higher-priority issues.
+DEFAULT_STARVATION_DAILY_INCREMENT: float = 1.0
+
+
+def resolve_daily_increment(
+    daily_escalation: bool,
+    daily_increment: float,
+    default_increment: float = DEFAULT_STARVATION_DAILY_INCREMENT,
+) -> float:
+    """Return explicit deterioration increment or the baseline anti-starvation daily increment."""
+    if daily_escalation and float(daily_increment) > 0.0:
+        return round(float(daily_increment), 2)
+    return round(float(default_increment), 2)
 
 
 @dataclass(frozen=True)
@@ -117,15 +133,21 @@ def compute_effective_aging(
     daily_increment: float,
     aging_anchor_at: datetime | None,
     now: datetime | None = None,
+    default_increment: float = DEFAULT_STARVATION_DAILY_INCREMENT,
 ) -> tuple[float, str, int, float]:
-    """Compute effective 0-100 urgency score & tier accounting for unseen days while OPEN/REOPENED_L2."""
+    """Compute effective 0-100 urgency score & tier accounting for unseen days while OPEN/REOPENED_L2.
+
+    Complaints with explicit deterioration escalation use their higher daily_increment, while
+    non-escalating complaints fall back to a small default anti-starvation increment so older
+    complaints continue climbing in queue rank until reviewed.
+    """
     current = min(100.0, max(1.0, round(float(stored_score), 2)))
-    if (
-        status not in ("OPEN", "REOPENED_L2")
-        or not daily_escalation
-        or daily_increment <= 0.0
-        or aging_anchor_at is None
-    ):
+    effective_increment = resolve_daily_increment(
+        daily_escalation=daily_escalation,
+        daily_increment=daily_increment,
+        default_increment=default_increment,
+    )
+    if status not in ("OPEN", "REOPENED_L2", "ESCALATED_DM") or effective_increment <= 0.0 or aging_anchor_at is None:
         return current, stored_urgency, 0, 0.0
 
     ref_now = now or datetime.now(timezone.utc)
@@ -138,7 +160,7 @@ def compute_effective_aging(
     if days_unseen <= 0:
         return current, stored_urgency, 0, 0.0
 
-    added = round(days_unseen * float(daily_increment), 2)
+    added = round(days_unseen * effective_increment, 2)
     effective_score = min(100.0, round(current + added, 2))
     effective_urgency = max_urgency(stored_urgency, score_to_urgency_tier(effective_score))
     return effective_score, effective_urgency, days_unseen, round(effective_score - current, 2)
@@ -156,6 +178,281 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
     if na == 0.0 or nb == 0.0:
         return 0.0
     return float(np.dot(va, vb) / (na * nb))
+
+
+_TIER_STEP_UP = {
+    "P3": "P2",
+    "P2": "P1",
+    "P1": "P0",
+    "P0": "P0",
+}
+
+
+def bump_urgency_tier_and_score(
+    current_score: float,
+    current_urgency: str,
+    min_tier: str = "P1",
+    min_boost: float = 15.0,
+) -> tuple[float, str]:
+    """Raise urgency score & step up tier monotonically on citizen reopen / escalation."""
+    normalized_tier = current_urgency if current_urgency in URGENCY_RANK else "P2"
+    stepped_tier = _TIER_STEP_UP.get(normalized_tier, "P1")
+    target_tier = max_urgency(stepped_tier, min_tier)
+    boosted_score = min(100.0, round(float(current_score) + float(min_boost), 2))
+    tier_floor = max(
+        URGENCY_MIN_SCORE.get(target_tier, 65.0),
+        URGENCY_DEFAULT_SCORE.get(target_tier, 75.0),
+    )
+    final_score = min(100.0, max(boosted_score, tier_floor))
+    final_urgency = max_urgency(target_tier, score_to_urgency_tier(final_score))
+    return final_score, final_urgency
+
+
+def apply_closure_verification_reset(
+    meta: dict[str, Any],
+    now_iso: str,
+    operator_id: str | None = None,
+    actor_role: str = "DEPARTMENT_OFFICER",
+) -> dict[str, Any]:
+    """Reset citizen_verification state for a new resolution round when marking CLOSED."""
+    prev_cv = dict(meta.get("citizen_verification") or {})
+    prev_report = dict(meta.get("resolution_report") or {})
+    next_round = max(int(prev_cv.get("round") or 0), int(prev_report.get("round") or 0)) + 1
+    reopen_count = int(prev_cv.get("reopen_count") or 0)
+    is_dm = actor_role.upper() == "DM"
+
+    meta["last_resolved_by"] = operator_id
+    meta["last_resolved_role"] = "DM" if is_dm else "DEPARTMENT_OFFICER"
+    meta["escalated_to_dm"] = False
+
+    if is_dm:
+        meta["dm_closed"] = True
+        meta["reopen_locked"] = True
+        meta["closed_by_dm_id"] = operator_id
+        meta["citizen_verification"] = {
+            "status": "DM_FINAL_CLOSED",
+            "round": next_round,
+            "updated_at": now_iso,
+            "reopen_count": reopen_count,
+            "can_reopen": False,
+            "closed_by_role": "DM",
+            "closed_by_operator_id": operator_id,
+            "history": list(prev_cv.get("history") or []),
+        }
+    else:
+        meta["dm_closed"] = False
+        meta["reopen_locked"] = False
+        meta["assigned_official_id"] = operator_id
+        meta["citizen_verification"] = {
+            "status": "PENDING",
+            "round": next_round,
+            "updated_at": now_iso,
+            "reopen_count": reopen_count,
+            "can_reopen": True,
+            "resolved_by_operator_id": operator_id,
+            "history": list(prev_cv.get("history") or []),
+        }
+    return meta
+
+
+def apply_resolution_feedback(
+    meta: dict[str, Any],
+    current_escalation: int,
+    current_queue: str | None,
+    decision: str,
+    comment: str | None,
+    citizen_id: str | None,
+    now_iso: str,
+) -> tuple[dict[str, Any], str, int, str, str, bool]:
+    """Apply citizen post-resolution feedback (SATISFIED / REOPEN / NEEDS_TIME).
+
+    First citizen rejection returns the case with raised urgency back to the resolving
+    department official. Second+ citizen rejection after re-closure escalates directly
+    to the District Magistrate (DM). DM-closed cases are permanently locked.
+    """
+    if decision == "REOPEN" and (meta.get("dm_closed") or meta.get("reopen_locked")):
+        raise PermissionError(
+            "This complaint was closed by the District Magistrate (DM) and cannot be reopened."
+        )
+
+    clean_comment = (comment or "").strip() or None
+    prev_cv = dict(meta.get("citizen_verification") or {})
+    prev_report = dict(meta.get("resolution_report") or {})
+    round_num = max(1, int(prev_cv.get("round") or prev_report.get("round") or 1))
+    history = list(prev_cv.get("history") or [])
+    entry: dict[str, Any] = {
+        "decision": decision,
+        "round": round_num,
+        "at": now_iso,
+    }
+    if clean_comment:
+        entry["comment"] = clean_comment
+    if citizen_id:
+        entry["citizen_id"] = citizen_id
+    history.append(entry)
+
+    reopen_count = int(prev_cv.get("reopen_count") or 0)
+    prev_resolver = prev_cv.get("resolved_by_operator_id") or meta.get("last_resolved_by")
+    escalated_to_dm = bool(meta.get("escalated_to_dm"))
+
+    if decision == "SATISFIED":
+        v_status = "SATISFIED"
+        next_status = "CLOSED"
+        next_esc = current_escalation
+        can_reopen = False
+        routed_to = prev_resolver
+        audit_action = "CITIZEN_VERIFICATION_SATISFIED"
+    elif decision == "NEEDS_TIME":
+        v_status = "VERIFYING"
+        next_status = "CLOSED"
+        next_esc = current_escalation
+        can_reopen = not bool(meta.get("reopen_locked"))
+        routed_to = prev_resolver
+        audit_action = "CITIZEN_VERIFICATION_DEFERRED"
+    else:
+        reopen_count += 1
+        can_reopen = False
+        if reopen_count == 1:
+            # First negative review: reopen with raised urgency back to the official who closed it
+            v_status = "REOPENED"
+            next_status = "REOPENED_L2"
+            next_esc = max(current_escalation, 2)
+            escalated_to_dm = False
+            routed_to = prev_resolver or "department-desk"
+            meta["escalated_to_dm"] = False
+            meta["assigned_official_id"] = routed_to
+            audit_action = "CITIZEN_REOPENED_TO_RESOLVER"
+        else:
+            # Second+ negative review after re-closure: escalate to District Magistrate (DM)
+            v_status = "ESCALATED_DM"
+            next_status = "ESCALATED_DM"
+            next_esc = max(current_escalation, 3)
+            escalated_to_dm = True
+            routed_to = "DM_DESK"
+            if current_queue and current_queue != "DM_ESCALATION_DESK":
+                meta["original_queue"] = current_queue
+            meta["escalated_to_dm"] = True
+            meta["assigned_official_id"] = "DM-LKO-01"
+            meta["dm_escalation_reason"] = (
+                f"Citizen gave negative feedback #{reopen_count} after resolution by {prev_resolver or 'department official'}."
+            )
+            audit_action = "CITIZEN_ESCALATED_TO_DM"
+
+    verification: dict[str, Any] = {
+        "status": v_status,
+        "round": round_num,
+        "updated_at": now_iso,
+        "reopen_count": reopen_count,
+        "can_reopen": can_reopen,
+        "escalated_to_dm": escalated_to_dm,
+        "resolved_by_operator_id": prev_resolver,
+        "routed_to_operator": routed_to,
+        "history": history,
+    }
+    if clean_comment:
+        verification["comment"] = clean_comment
+        if decision == "REOPEN":
+            verification["reopen_reason"] = clean_comment
+    meta["citizen_verification"] = verification
+    return meta, next_status, next_esc, v_status, audit_action, escalated_to_dm
+
+
+def prepare_case_status_update(
+    *,
+    case_id: str,
+    department: str,
+    old_status: str,
+    requested_status: str,
+    current_escalation: int,
+    current_queue: str | None,
+    meta: dict[str, Any],
+    operator_id: str,
+    actor_role: str,
+    notes: str | None,
+    now_iso: str,
+) -> tuple[str, int, str | None, dict[str, Any], tuple[str, str, str, dict[str, Any]] | None]:
+    """Validate DM/department permissions and prepare updated status & metadata."""
+    role_upper = actor_role.upper()
+    is_dm = role_upper == "DM"
+    is_dm_locked_case = (
+        old_status == "ESCALATED_DM"
+        or bool(meta.get("escalated_to_dm"))
+        or bool(meta.get("dm_closed"))
+        or bool(meta.get("reopen_locked"))
+    )
+    if is_dm_locked_case and not is_dm:
+        raise PermissionError(
+            "This complaint is escalated to or closed by the District Magistrate (DM); department officials cannot modify it."
+        )
+
+    cleaned_note = (notes or "").strip()
+    if cleaned_note:
+        officer_notes = list(meta.get("officer_notes") or [])
+        officer_notes.append(
+            {
+                "note_id": f"NOTE-{uuid.uuid4().hex[:8].upper()}",
+                "operator_id": operator_id,
+                "role": "DM" if is_dm else "DEPARTMENT_OFFICER",
+                "note": cleaned_note,
+                "status": requested_status,
+                "created_at": now_iso,
+            }
+        )
+        meta["officer_notes"] = officer_notes
+
+    effective_status = requested_status
+    next_esc = int(current_escalation)
+    next_queue = current_queue
+    dm_event: tuple[str, str, str, dict[str, Any]] | None = None
+
+    if requested_status == "CLOSED":
+        if cleaned_note:
+            meta["resolution_notes"] = cleaned_note
+        meta = apply_closure_verification_reset(
+            meta,
+            now_iso,
+            operator_id=operator_id,
+            actor_role=actor_role,
+        )
+        if is_dm:
+            dm_event = (
+                "DM_FINAL_CLOSURE",
+                "HIGH",
+                f"DM ({operator_id}) resolved & permanently closed case {case_id}.",
+                {"operator_id": operator_id, "notes": cleaned_note, "reopen_locked": True},
+            )
+    elif requested_status == "IN_PROGRESS":
+        if old_status == "ESCALATED_DM" and is_dm:
+            # Keep status as ESCALATED_DM on DM's desk while marking active DM review
+            effective_status = "ESCALATED_DM"
+            meta["escalated_to_dm"] = True
+            meta["dm_review_status"] = "UNDER_REVIEW"
+            meta["assigned_official_id"] = operator_id
+    elif requested_status == "REOPENED_L2":
+        if is_dm:
+            next_esc = max(next_esc, 3)
+            meta["escalated_to_dm"] = False
+            meta["dm_closed"] = False
+            meta["reopen_locked"] = False
+            meta["dm_remanded"] = True
+            directive = (
+                cleaned_note
+                or f"District Magistrate directed {department} desk to re-inspect and resolve urgently."
+            )
+            meta["dm_directive"] = directive
+            orig_q = meta.get("original_queue")
+            if isinstance(orig_q, str) and orig_q and orig_q != "DM_ESCALATION_DESK":
+                next_queue = orig_q
+            dm_event = (
+                "DM_REMANDED_TO_DEPARTMENT",
+                "HIGH",
+                f"DM ({operator_id}) sent case {case_id} back to {department} with directive.",
+                {"operator_id": operator_id, "directive": directive},
+            )
+        else:
+            next_esc = max(next_esc, 2)
+
+    return effective_status, next_esc, next_queue, meta, dm_event
 
 
 class CaseRepository(Protocol):
@@ -237,6 +534,7 @@ class CaseRepository(Protocol):
         status: str,
         operator_id: str,
         notes: str | None = None,
+        actor_role: str = "DEPARTMENT_OFFICER",
     ) -> dict[str, Any] | None: ...
 
     def assign_case_queue(self, case_id: str, queue_name: str, sla_hours: int, escalation_level: int) -> None: ...
@@ -290,3 +588,42 @@ class CaseRepository(Protocol):
     def list_audit_ledger(self, thread_id: str | None = None, limit: int = 200) -> list[dict[str, Any]]: ...
     def list_triage_corrections(self, limit: int = 100) -> list[dict[str, Any]]: ...
     def get_dashboard_stats(self) -> dict[str, Any]: ...
+    def create_followup_request(
+        self,
+        case_id: str,
+        requested_by: str,
+        operator_id: str,
+        prompt: str,
+        prompt_hi: str = "",
+        requested_items: list[str] | None = None,
+    ) -> dict[str, Any] | None: ...
+    def list_case_followups(self, case_id: str) -> list[dict[str, Any]]: ...
+    def fulfill_followup_request(
+        self,
+        case_id: str,
+        citizen_text: str | None,
+        attachments: list[dict[str, Any]] | None = None,
+        request_id: str | None = None,
+    ) -> dict[str, Any] | None: ...
+    def add_officer_note(
+        self,
+        case_id: str,
+        operator_id: str,
+        note: str,
+        actor_role: str = "DEPARTMENT_OFFICER",
+    ) -> dict[str, Any] | None: ...
+    def save_resolution_report(
+        self,
+        case_id: str,
+        operator_id: str,
+        resolution_notes: str,
+        report_en: str,
+        report_hi: str,
+    ) -> dict[str, Any] | None: ...
+    def record_citizen_resolution_feedback(
+        self,
+        case_id: str,
+        decision: str,
+        comment: str | None = None,
+        citizen_id: str | None = None,
+    ) -> dict[str, Any] | None: ...

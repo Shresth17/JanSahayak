@@ -192,6 +192,15 @@ def make_dispatch_analytics_node(repo: CaseRepository):
                 "escalation_reason": routing.get("escalation_reason"),
                 "policy_tags": routing.get("policy_tags", []),
                 "case_action": state.get("case_action"),
+                "noted_points": state.get("noted_points") or [],
+                "confidence": (state.get("triage_output") or {}).get("confidence"),
+                "jurisdiction_clear": (state.get("triage_output") or {}).get("jurisdiction_clear"),
+                "needs_post_dispatch_followup": bool(
+                    (state.get("intake_evaluation") or {}).get("needs_post_dispatch_followup")
+                ),
+                "recommended_followup_prompt": (
+                    (state.get("intake_evaluation") or {}).get("recommended_followup_prompt")
+                ),
             },
         )
 

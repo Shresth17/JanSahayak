@@ -8,20 +8,25 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from pydantic import ValidationError
 
 from jansahayak.schemas.payload import (
+    AgentAuditRequest,
     AudioInput,
     CaseStatusUpdateRequest,
     ClarifyResumeRequest,
+    DeltaPayload,
     GeoLocation,
     IntakeRequest,
     ManualTriageResumeRequest,
+    OfficialFollowupRequest,
+    OfficialNoteRequest,
     OperatorHitlResumeRequest,
     RawPayload,
+    ResolutionFeedbackRequest,
     VisionInput,
 )
 from jansahayak.service import JanSahayakService
@@ -35,6 +40,74 @@ def _save_upload(upload_dir: Path, thread_id: str, upload: UploadFile) -> Path:
     with dest.open("wb") as out:
         shutil.copyfileobj(upload.file, out)
     return dest
+
+
+_VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
+_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".heic"}
+
+
+def _parse_vision_uploads(
+    upload_root: Path, bucket_id: str, media_files: list[UploadFile] | None
+) -> list[VisionInput]:
+    """Save uploaded images, videos, or documents and classify their media_type cleanly."""
+    vision_inputs: list[VisionInput] = []
+    for mf in media_files or []:
+        saved_media = _save_upload(upload_root, bucket_id, mf)
+        ctype = (mf.content_type or "").lower()
+        ext = saved_media.suffix.lower()
+        if ctype.startswith("video/") or ext in _VIDEO_EXTS:
+            mtype = "video"
+        elif ctype.startswith("image/") or ext in _IMAGE_EXTS:
+            mtype = "photo"
+        else:
+            mtype = "document"
+        vision_inputs.append(
+            VisionInput(
+                file_path=str(saved_media),
+                media_type=mtype,  # type: ignore[arg-type]
+                filename=mf.filename or saved_media.name,
+                mime_type=mf.content_type,
+            )
+        )
+    return vision_inputs
+
+
+def _generate_resolution_report_task(
+    svc: JanSahayakService,
+    case_id: str,
+    operator_id: str,
+    resolution_notes: str,
+) -> None:
+    """Background task generating the localized resolution report after immediate status closure."""
+    case = svc.repo.get_case(case_id)
+    if not case:
+        return
+    if svc.adapters.intake_chat is not None:
+        reports = svc.adapters.intake_chat.craft_resolution_report(
+            case_data=case,
+            resolution_notes=resolution_notes,
+            operator_id=operator_id,
+        )
+    else:
+        dept = str(case.get("department") or "Municipal Department")
+        summary = str(case.get("issue_summary") or "Civic grievance")
+        reports = {
+            "report_en": (
+                f"Complaint {case_id} ({dept}) regarding '{summary}' has been resolved. "
+                f"Official resolution summary: {resolution_notes}"
+            ),
+            "report_hi": (
+                f"शिकायत {case_id} ({dept}) का निस्तारण कर दिया गया है। "
+                f"अधिकारी समाधान विवरण: {resolution_notes}"
+            ),
+        }
+    svc.repo.save_resolution_report(
+        case_id=case_id,
+        operator_id=operator_id,
+        resolution_notes=resolution_notes,
+        report_en=reports["report_en"],
+        report_hi=reports["report_hi"],
+    )
 
 
 def create_app(service: JanSahayakService | None = None) -> FastAPI:
@@ -101,17 +174,7 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
                 mime_type=audio_file.content_type or "audio/wav",
             )
 
-        vision_inputs: list[VisionInput] = []
-        for mf in media_files or []:
-            saved_media = _save_upload(upload_root, thread_id, mf)
-            ctype = (mf.content_type or "").lower()
-            is_video = ctype.startswith("video/") or saved_media.suffix.lower() in {".mp4", ".mov", ".avi", ".mkv", ".webm"}
-            vision_inputs.append(
-                VisionInput(
-                    file_path=str(saved_media),
-                    media_type="video" if is_video else "photo",
-                )
-            )
+        vision_inputs = _parse_vision_uploads(upload_root, thread_id, media_files)
 
         loc = GeoLocation(lat=lat, lon=lon, source="device_gps") if (lat is not None and lon is not None) else None
         payload = RawPayload(
@@ -133,6 +196,153 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
             return svc.resume_clarification(thread_id, req)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/v1/citizen/grievances/{thread_id}/clarify/upload")
+    def clarify_grievance_multipart(
+        thread_id: str,
+        text: Annotated[str | None, Form()] = None,
+        lat: Annotated[float | None, Form()] = None,
+        lon: Annotated[float | None, Form()] = None,
+        ward_or_gp: Annotated[str | None, Form()] = None,
+        landmark: Annotated[str | None, Form()] = None,
+        conflict_explanation: Annotated[str | None, Form()] = None,
+        language_hint: Annotated[str | None, Form()] = None,
+        audio_file: Annotated[UploadFile | None, File()] = None,
+        media_files: Annotated[list[UploadFile] | None, File()] = None,
+    ) -> dict:
+        """Multipart clarify/conversation-turn endpoint supporting photos, videos, documents, and voice notes."""
+        upload_root = Path(svc.settings.upload_dir)
+        audio_input: AudioInput | None = None
+        if audio_file is not None:
+            saved_audio = _save_upload(upload_root, thread_id, audio_file)
+            audio_input = AudioInput(
+                file_path=str(saved_audio),
+                mime_type=audio_file.content_type or "audio/wav",
+            )
+        vision_inputs = _parse_vision_uploads(upload_root, thread_id, media_files)
+        loc = GeoLocation(lat=lat, lon=lon, source="device_gps") if (lat is not None and lon is not None) else None
+        delta = DeltaPayload(
+            text=text,
+            audio=audio_input,
+            vision=vision_inputs,
+            location=loc,
+            ward_or_gp=ward_or_gp,
+            landmark=landmark,
+            conflict_explanation=conflict_explanation,
+        )
+        try:
+            return svc.resume_clarification(thread_id, ClarifyResumeRequest(reply=delta))
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/v1/citizen/cases/{case_id}/followup")
+    def submit_case_followup(
+        case_id: str,
+        citizen_id: Annotated[str | None, Form()] = None,
+        text: Annotated[str | None, Form()] = None,
+        lat: Annotated[float | None, Form()] = None,
+        lon: Annotated[float | None, Form()] = None,
+        ward_or_gp: Annotated[str | None, Form()] = None,
+        landmark: Annotated[str | None, Form()] = None,
+        request_id: Annotated[str | None, Form()] = None,
+        language_hint: Annotated[str | None, Form()] = None,
+        audio_file: Annotated[UploadFile | None, File()] = None,
+        media_files: Annotated[list[UploadFile] | None, File()] = None,
+    ) -> dict:
+        """Accept citizen details, photos, audio, or documents requested for an already-registered case."""
+        case = svc.repo.get_case(case_id)
+        if not case:
+            raise HTTPException(status_code=404, detail=f"Case {case_id} not found")
+
+        upload_root = Path(svc.settings.upload_dir)
+        parts: list[str] = []
+        attachments: list[dict] = []
+
+        if text and text.strip():
+            cleaned = svc.adapters.text.process(text.strip(), language_hint=language_hint).cleaned_text
+            if cleaned:
+                parts.append(cleaned)
+
+        if audio_file is not None:
+            saved_audio = _save_upload(upload_root, case_id, audio_file)
+            audio_res = svc.adapters.audio.process(
+                AudioInput(file_path=str(saved_audio), mime_type=audio_file.content_type or "audio/wav"),
+                language_hint=language_hint,
+            )
+            if audio_res.transcript:
+                parts.append(f"[Audio]: {audio_res.transcript}")
+            attachments.append(
+                {
+                    "filename": audio_file.filename or saved_audio.name,
+                    "media_type": "audio",
+                    "file_path": str(saved_audio),
+                    "caption": audio_res.transcript,
+                }
+            )
+
+        vision_inputs = _parse_vision_uploads(upload_root, case_id, media_files)
+        if vision_inputs:
+            vision_res = svc.adapters.vision.process(vision_inputs)
+            if vision_res.caption:
+                parts.append(f"[Media]: {vision_res.caption}")
+            for v in vision_inputs:
+                attachments.append(
+                    {
+                        "filename": v.filename or (Path(v.file_path).name if v.file_path else "attachment"),
+                        "media_type": v.media_type,
+                        "mime_type": v.mime_type,
+                        "file_path": v.file_path,
+                        "caption": vision_res.caption,
+                    }
+                )
+
+        if lat is not None and lon is not None:
+            parts.append(f"[GPS: {lat:.5f}, {lon:.5f}]")
+        if ward_or_gp and ward_or_gp.strip():
+            parts.append(f"Area: {ward_or_gp.strip()}")
+        if landmark and landmark.strip():
+            parts.append(f"Landmark: {landmark.strip()}")
+
+        combined_text = " | ".join(parts) if parts else "Citizen submitted follow-up confirmation."
+        followup = svc.repo.fulfill_followup_request(
+            case_id=case_id,
+            citizen_text=combined_text,
+            attachments=attachments,
+            request_id=request_id,
+        )
+        updated_case = svc.repo.get_case(case_id)
+        return {
+            "status": "FULFILLED",
+            "case_id": case_id,
+            "followup": followup,
+            "case": updated_case,
+        }
+
+    @app.post("/api/v1/citizen/cases/{case_id}/resolution-feedback")
+    def submit_resolution_feedback(
+        case_id: str,
+        req: ResolutionFeedbackRequest,
+    ) -> dict:
+        """Record citizen satisfaction, deferred self-verification request, or complaint reopen after resolution."""
+        try:
+            updated = svc.repo.record_citizen_resolution_feedback(
+                case_id=case_id,
+                decision=req.decision,
+                comment=req.comment,
+                citizen_id=req.citizen_id,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not updated:
+            raise HTTPException(status_code=404, detail=f"Case {case_id} not found")
+        verification = (updated.get("metadata") or {}).get("citizen_verification") or {}
+        return {
+            "status": updated["status"],
+            "case_id": case_id,
+            "decision": req.decision,
+            "verification": verification,
+            "case": updated,
+        }
 
     @app.get("/api/v1/citizen/grievances/{thread_id}")
     def get_grievance_status(thread_id: str) -> dict:
@@ -194,16 +404,152 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
         return case
 
     @app.post("/api/v1/official/cases/{case_id}/status")
-    def update_case_status(case_id: str, req: CaseStatusUpdateRequest) -> dict:
-        updated = svc.repo.update_case_status(
-            case_id=case_id,
-            status=req.status,
-            operator_id=req.operator_id,
-            notes=req.resolution_notes,
-        )
+    def update_case_status(
+        case_id: str,
+        req: CaseStatusUpdateRequest,
+        background_tasks: BackgroundTasks,
+    ) -> dict:
+        try:
+            updated = svc.repo.update_case_status(
+                case_id=case_id,
+                status=req.status,
+                operator_id=req.operator_id,
+                notes=req.resolution_notes,
+                actor_role=req.actor_role,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        if not updated:
+            raise HTTPException(status_code=404, detail=f"Case {case_id} not found")
+        if req.status == "CLOSED":
+            background_tasks.add_task(
+                _generate_resolution_report_task,
+                svc,
+                case_id,
+                req.operator_id,
+                (req.resolution_notes or "").strip(),
+            )
+        return updated
+
+    @app.post("/api/v1/official/cases/{case_id}/notes")
+    def add_case_note(case_id: str, req: OfficialNoteRequest) -> dict:
+        """Save an officer inspection/review note directly onto a case."""
+        try:
+            updated = svc.repo.add_officer_note(
+                case_id=case_id,
+                operator_id=req.operator_id,
+                note=req.note.strip(),
+                actor_role=req.actor_role,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         if not updated:
             raise HTTPException(status_code=404, detail=f"Case {case_id} not found")
         return updated
+
+    @app.post("/api/v1/official/cases/{case_id}/request-info")
+    def request_citizen_followup(case_id: str, req: OfficialFollowupRequest) -> dict:
+        """Official asks the agent to demand specific details or documents from the citizen."""
+        case = svc.repo.get_case(case_id)
+        if not case:
+            raise HTTPException(status_code=404, detail=f"Case {case_id} not found")
+
+        demands = {"en": req.prompt.strip(), "hi": req.prompt.strip()}
+        if req.let_agent_refine and svc.adapters.intake_chat is not None:
+            demands = svc.adapters.intake_chat.craft_followup_demand(
+                case_summary=str(case.get("issue_summary") or ""),
+                raw_instruction=req.prompt.strip(),
+                requested_items=req.requested_items,
+            )
+
+        created = svc.repo.create_followup_request(
+            case_id=case_id,
+            requested_by="official",
+            operator_id=req.operator_id,
+            prompt=demands["en"],
+            prompt_hi=demands["hi"],
+            requested_items=req.requested_items,
+        )
+        if str(case.get("status", "")).upper() == "OPEN":
+            svc.repo.update_case_status(
+                case_id=case_id,
+                status="IN_PROGRESS",
+                operator_id=req.operator_id,
+                notes=f"Official requested citizen follow-up: {demands['en'][:120]}",
+            )
+        return {
+            "request": created,
+            "case": svc.repo.get_case(case_id),
+        }
+
+    @app.post("/api/v1/official/cases/{case_id}/agent-audit")
+    def run_agent_case_audit(case_id: str, req: AgentAuditRequest | None = None) -> dict:
+        """Let the agent evaluate if the registered case still needs missing citizen details or documents."""
+        case = svc.repo.get_case(case_id)
+        if not case:
+            raise HTTPException(status_code=404, detail=f"Case {case_id} not found")
+
+        existing_followups = list(case.get("followups") or [])
+        if any(str(f.get("status", "")).upper() == "PENDING" for f in existing_followups):
+            return {
+                "needs_followup": False,
+                "rationale": "A citizen follow-up request is already pending.",
+                "created_request": None,
+                "case": case,
+            }
+
+        if svc.adapters.intake_chat is None:
+            return {
+                "needs_followup": False,
+                "rationale": "Conversational intake/audit adapter is not enabled.",
+                "created_request": None,
+                "case": case,
+            }
+
+        meta = case.get("metadata") or {}
+        followup_att = sum(len(f.get("citizen_attachments") or []) for f in existing_followups)
+        attachments_count = int(meta.get("attachments_count") or 0) + followup_att
+        loc_text = str(case.get("ward_or_gp") or "")
+        if case.get("lat") is not None and case.get("lon") is not None:
+            loc_text = f"{loc_text} (GPS {case['lat']}, {case['lon']})".strip()
+
+        audit = svc.adapters.intake_chat.audit_case_completeness(
+            case_summary=str(case.get("issue_summary") or ""),
+            location_text=loc_text,
+            attachments_count=attachments_count,
+            triage_output={
+                "department": case.get("department"),
+                "service": case.get("service"),
+                "urgency": case.get("urgency"),
+                "confidence": meta.get("confidence"),
+                "jurisdiction_clear": meta.get("jurisdiction_clear"),
+            },
+            existing_followups=existing_followups,
+        )
+        if not audit.get("needs_followup"):
+            return {
+                "needs_followup": False,
+                "rationale": audit.get("rationale"),
+                "created_request": None,
+                "case": case,
+            }
+
+        prompt_en = str(audit.get("prompt_en") or "").strip() or "Please share supporting details or a photo/document for your complaint."
+        prompt_hi = str(audit.get("prompt_hi") or "").strip() or prompt_en
+        created = svc.repo.create_followup_request(
+            case_id=case_id,
+            requested_by="agent",
+            operator_id=(req.operator_id if req else "agent-auditor"),
+            prompt=prompt_en,
+            prompt_hi=prompt_hi,
+            requested_items=list(audit.get("requested_items") or []),
+        )
+        return {
+            "needs_followup": True,
+            "rationale": audit.get("rationale"),
+            "created_request": created,
+            "case": svc.repo.get_case(case_id),
+        }
 
     @app.get("/api/v1/official/audit-feed")
     def get_audit_feed(limit: int = 100) -> dict:

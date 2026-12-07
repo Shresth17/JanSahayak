@@ -31,6 +31,7 @@ export async function POST(req: NextRequest) {
     const res = NextResponse.json({
       operator_id: session.operator_id,
       department: session.department,
+      role: session.role,
     });
     res.cookies.set(
       OFFICIAL_COOKIE_NAME,

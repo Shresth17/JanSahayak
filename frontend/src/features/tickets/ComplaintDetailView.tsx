@@ -88,6 +88,17 @@ export function ComplaintDetailView({
               <Badge variant={getPortalStatusBadgeVariant(ticket.status)}>
                 {formatPortalStatusLabel(ticket.status, t)}
               </Badge>
+              {ticket.verificationState === "dm_closed" || ticket.reopenLocked ? (
+                <Badge variant="success">{t("complaints.verificationDmLockedBadge")}</Badge>
+              ) : ticket.verificationState === "satisfied" ? (
+                <Badge variant="success">{t("complaints.verificationSatisfiedBadge")}</Badge>
+              ) : ticket.verificationState === "verifying" ? (
+                <Badge variant="info">{t("complaints.verificationVerifyingBadge")}</Badge>
+              ) : ticket.verificationState === "escalated_dm" ? (
+                <Badge variant="danger">{t("complaints.verificationDmEscalatedBadge")}</Badge>
+              ) : ticket.verificationState === "pending" ? (
+                <Badge variant="warning">{t("complaints.verificationPendingBadge")}</Badge>
+              ) : null}
               {ticket.reopened ? (
                 <Badge variant="warning">{t("complaints.reopenedBadge")}</Badge>
               ) : null}
@@ -103,6 +114,30 @@ export function ComplaintDetailView({
         </CardHeader>
 
         <CardContent className="space-y-5">
+          {ticket.resolutionReport && (ticket.resolutionReport.en || ticket.resolutionReport.hi) ? (
+            <div className="space-y-2 rounded-xl border border-success/40 bg-success-soft/30 p-3.5 text-sm">
+              <p className="font-bold text-ink">{t("complaints.resolutionReportTitle")}</p>
+              <p className="whitespace-pre-line text-ink-secondary">
+                {locale === "hi"
+                  ? ticket.resolutionReport.hi || ticket.resolutionReport.en
+                  : ticket.resolutionReport.en || ticket.resolutionReport.hi}
+              </p>
+              {(ticket.verificationState === "pending" ||
+                ticket.verificationState === "verifying") &&
+              !ticket.reopenLocked &&
+              ticket.conversationId ? (
+                <div className="pt-1">
+                  <Button asChild size="sm" variant="primary">
+                    <Link href={`/c/${encodeURIComponent(ticket.conversationId)}`}>
+                      <MessageSquare className="h-4 w-4" aria-hidden="true" />
+                      <span>{t("complaints.confirmResolutionInChat")}</span>
+                    </Link>
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           {ticket.reopened ? (
             <div className="rounded-xl bg-warning-soft px-3.5 py-2.5 text-sm font-medium text-warning">
               {t("chat.cards.escalatedNotice")}

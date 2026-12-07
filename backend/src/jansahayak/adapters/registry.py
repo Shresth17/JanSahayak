@@ -6,6 +6,7 @@ from jansahayak.adapters.base import AdapterBundle
 from jansahayak.adapters.providers import (
     BhashiniAudioAdapter,
     CivicTextAdapter,
+    IntakeChatAdapterImpl,
     OllamaEmbeddingAdapter,
     OpenAIEmbeddingAdapter,
     SentenceTransformerEmbeddingAdapter,
@@ -78,4 +79,12 @@ def build_adapters(settings: Settings) -> AdapterBundle:
             openai_llm_model=settings.openai_llm_model,
         ),
         embeddings=embed_adapter,
+        intake_chat=IntakeChatAdapterImpl(
+            provider=settings.llm_provider,
+            ollama_base_url=settings.ollama_base_url,
+            ollama_llm_model=settings.ollama_llm_model,
+            openai_base_url=settings.openai_base_url,
+            openai_api_key=settings.openai_api_key,
+            openai_llm_model=settings.openai_llm_model,
+        ),
     )

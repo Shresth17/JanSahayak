@@ -54,6 +54,8 @@ class CanonicalIntake(BaseModel):
     modality_conflicts: list[ModalityConflict] = Field(default_factory=list)
     missing_slots: list[str] = Field(default_factory=list)
     has_valid_location: bool = False
+    noted_points: list[str] = Field(default_factory=list)
+    has_actionable_issue: bool = False
 
 
 class TriageOutput(BaseModel):
@@ -139,3 +141,36 @@ class DispatchReceipt(BaseModel):
     priority_score: float = 1.0
     dashboard_updated: bool = True
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class IntakeEvaluation(BaseModel):
+    """Structured multi-turn conversational intake assessment."""
+
+    intent: Literal[
+        "greeting_or_chitchat",
+        "question_only",
+        "incomplete_complaint",
+        "ready_to_register",
+    ] = "incomplete_complaint"
+    has_actionable_issue: bool = False
+    has_specific_location: bool = False
+    user_confirmed_submit: bool = False
+    noted_points: list[str] = Field(default_factory=list)
+    synthesized_issue: str = ""
+    missing_info: list[str] = Field(default_factory=list)
+    assistant_reply_en: str = ""
+    assistant_reply_hi: str = ""
+    chat_title_en: str = ""
+    chat_title_hi: str = ""
+    needs_post_dispatch_followup: bool = False
+    recommended_followup_prompt: str | None = None
+
+
+class FollowupAuditDecision(BaseModel):
+    """Structured output when agent checks if an existing case needs citizen info."""
+
+    needs_followup: bool = False
+    requested_items: list[str] = Field(default_factory=list)
+    prompt_en: str = ""
+    prompt_hi: str = ""
+    rationale: str = ""

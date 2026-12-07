@@ -4,6 +4,7 @@ import * as React from "react";
 import type { MessagePart } from "@/core/api/schemas";
 import { AudioPartRenderer } from "./AudioPartRenderer";
 import { ClarifierPartRenderer } from "./ClarifierPartRenderer";
+import { DocumentPartRenderer } from "./DocumentPartRenderer";
 import { ErrorPartRenderer } from "./ErrorPartRenderer";
 import { ImagePartRenderer } from "./ImagePartRenderer";
 import { PipelineProgressRenderer } from "./PipelineProgressRenderer";
@@ -28,6 +29,7 @@ export function ensureDefaultMessageRenderersRegistered(): void {
   setFallbackMessageRenderer(UnknownPartRenderer);
   registerMessageRenderer("text", TextPartRenderer);
   registerMessageRenderer("image", ImagePartRenderer);
+  registerMessageRenderer("document", DocumentPartRenderer);
   registerMessageRenderer("audio", AudioPartRenderer);
   registerMessageRenderer("pipeline_progress", PipelineProgressRenderer);
   registerMessageRenderer("clarifier", ClarifierPartRenderer);

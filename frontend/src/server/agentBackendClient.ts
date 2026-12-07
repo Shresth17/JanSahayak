@@ -9,6 +9,7 @@ import type {
 } from "@/core/api/backendClient";
 import { AppError } from "@/core/api/errors";
 import {
+  isMessagePartKind,
   SendMessageMetaSchema,
   type ChatMessage,
   type ConversationSummary,
@@ -22,6 +23,7 @@ import {
   type MeResponse,
   type MessagePart,
   type MessagesListResponse,
+  type NotificationsListResponse,
   type PipelineStep,
   type PortalConfig,
   type SendMessageMeta,
@@ -35,12 +37,18 @@ import { buildMockAudioDataUrl } from "./mock/audioSynth";
 import { emitStoreSseEvent, getMockStore } from "./mock/db";
 import { InMemoryBackendClient } from "./mock/InMemoryBackendClient";
 import {
+  AgentCaseFollowupSchema,
   AgentOfficialCaseSchema,
+  applyCitizenResolutionDecisionToStore,
   buildEscalationLadder,
+  classifyResolutionDecision,
   formatDisplayLabel,
   hasDevanagari,
+  markNotificationsForCaseRead,
   mergeOfficialCaseIntoTicket,
   normalizeTicketStatus,
+  notifyCitizenOfResolutionReport,
+  reopenCitizenChatForInfoRequest,
   stripDevanagari,
   syncOfficialCaseToPortalStore,
   toDept,
@@ -85,6 +93,10 @@ const AgentPendingInterruptSchema = z
     interrupt_type: z.string().nullish(),
     thread_id: z.string().nullish(),
     prompt: z.string().nullish(),
+    prompt_i18n: z.record(z.string(), z.string()).nullish(),
+    chat_title: z.string().nullish(),
+    chat_title_i18n: z.record(z.string(), z.string()).nullish(),
+    noted_points: z.array(z.string()).nullish().default([]),
     missing_slots: z.array(z.string()).nullish().default([]),
     unresolved_conflicts: z.array(z.unknown()).nullish().default([]),
   })
@@ -149,11 +161,95 @@ const AgentThreadResponseSchema = z
     triage_output: AgentTriageOutputSchema.nullish(),
     routing_decision: AgentRoutingDecisionSchema.nullish(),
     dispatch_result: AgentDispatchResultSchema.nullish(),
+    intake_evaluation: z
+      .object({
+        chat_title_en: z.string().nullish(),
+        chat_title_hi: z.string().nullish(),
+      })
+      .passthrough()
+      .nullish(),
+    noted_points: z.array(z.string()).nullish().default([]),
     audit_log: z.array(AgentAuditEntrySchema).nullish().default([]),
   })
   .passthrough();
 
 type AgentThreadResponse = z.infer<typeof AgentThreadResponseSchema>;
+
+const GREETING_ONLY_TITLE_RE =
+  /^(?:h+i+|h+e+l+o+|h+e+y+|namaste|namaskar|pranam|ok(?:ay)?|thanks?|thank\s+you|ji|sir|madam)(?:[\s,!.\?]*(?:sir|madam|ji|bro|bhai|friend|there))*[\s,!.\?]*$/i;
+
+function isDefaultOrGreetingTitle(title: string | undefined): boolean {
+  const t = (title ?? "").trim();
+  if (!t) return true;
+  if (
+    t === "New request" ||
+    t === "नई बातचीत" ||
+    t === "New complaint" ||
+    t === "नई शिकायत"
+  ) {
+    return true;
+  }
+  return GREETING_ONLY_TITLE_RE.test(t);
+}
+
+function truncateCleanTitle(raw: string, maxLen = 46): string {
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  const cut = cleaned.slice(0, maxLen);
+  const lastSpace = cut.lastIndexOf(" ");
+  return `${(lastSpace >= 20 ? cut.slice(0, lastSpace) : cut).trim()}...`;
+}
+
+function deriveIssueChatTitle(
+  res: AgentThreadResponse,
+  locale: string,
+  primaryDept?: Dept,
+): { title: string; title_i18n: Record<string, string> } | null {
+  const pendI18n = res.pending_interrupt?.chat_title_i18n;
+  const evalObj = res.intake_evaluation;
+  const enTitle = (
+    pendI18n?.en ??
+    res.pending_interrupt?.chat_title ??
+    evalObj?.chat_title_en ??
+    ""
+  ).trim();
+  const hiTitle = (pendI18n?.hi ?? evalObj?.chat_title_hi ?? "").trim();
+
+  if (enTitle || hiTitle) {
+    const cleanEn = truncateCleanTitle(enTitle || hiTitle);
+    const cleanHi = truncateCleanTitle(hiTitle || enTitle);
+    return {
+      title: locale === "hi" ? cleanHi : cleanEn,
+      title_i18n: { en: cleanEn, hi: cleanHi },
+    };
+  }
+
+  const serviceRaw = res.triage_output?.service ?? res.routing_decision?.service;
+  const issueSummary = res.triage_output?.issue_summary?.trim();
+  if (serviceRaw || issueSummary || primaryDept) {
+    const cleanService = serviceRaw ? formatDisplayLabel(serviceRaw) : "";
+    const enFallback = issueSummary
+      ? truncateCleanTitle(issueSummary)
+      : cleanService || primaryDept?.label_i18n?.en || primaryDept?.label || "";
+    const hiServiceOrDept = primaryDept?.label_i18n?.hi ?? primaryDept?.label ?? enFallback;
+    if (enFallback) {
+      return {
+        title: locale === "hi" && !issueSummary ? truncateCleanTitle(hiServiceOrDept) : enFallback,
+        title_i18n: {
+          en: enFallback,
+          hi: issueSummary ? truncateCleanTitle(issueSummary) : truncateCleanTitle(hiServiceOrDept),
+        },
+      };
+    }
+  }
+
+  const noted = res.pending_interrupt?.noted_points?.[0] ?? res.noted_points?.[0];
+  if (noted && noted.trim()) {
+    const shortNoted = truncateCleanTitle(noted);
+    return { title: shortNoted, title_i18n: { en: shortNoted, hi: shortNoted } };
+  }
+  return null;
+}
 
 interface BufferedFile {
   bytes: Uint8Array<ArrayBuffer>;
@@ -166,6 +262,7 @@ interface ParsedUploadPayload {
   text: string;
   meta: SendMessageMeta;
   images: BufferedFile[];
+  documents: BufferedFile[];
   audio: BufferedFile | null;
 }
 
@@ -228,12 +325,21 @@ function buildPipelineSteps(
 function buildBilingualClarifier(
   rawPrompt: string,
   slot: string,
+  promptI18n?: Record<string, string> | null,
 ): {
   question: string;
   question_i18n: { en: string; hi: string };
   quickReplies?: string[];
   quickReplies_i18n?: { en: string[]; hi: string[] };
 } {
+  if (promptI18n && (promptI18n.en || promptI18n.hi)) {
+    const enQ = (promptI18n.en ?? rawPrompt).trim() || rawPrompt;
+    const hiQ = (promptI18n.hi ?? enQ).trim() || enQ;
+    return {
+      question: enQ,
+      question_i18n: { en: enQ, hi: hiQ },
+    };
+  }
   const promptHasHi = hasDevanagari(rawPrompt);
   const cleanAsciiPrompt = stripDevanagari(rawPrompt);
   const isLocationSlot = /loc|ward|gp|block|area|address|jurisdiction/i.test(slot);
@@ -385,11 +491,22 @@ async function extractUploadPayload(body: MultipartPayload): Promise<ParsedUploa
     }
   }
 
+  const rawDocuments = fd.getAll("documents");
+  const documents: BufferedFile[] = [];
+  for (let i = 0; i < rawDocuments.length; i++) {
+    const item = rawDocuments[i];
+    if (item instanceof File) {
+      documents.push(
+        await fileToBuffered(item, item.name || `document_${i + 1}`, item.type || "application/octet-stream"),
+      );
+    }
+  }
+
   const rawAudio = fd.get("audio");
   const audio =
     rawAudio instanceof File ? await fileToBuffered(rawAudio, "voice.webm", "audio/webm") : null;
 
-  return { text, meta, images, audio };
+  return { text, meta, images, documents, audio };
 }
 
 function fetchWithTimeout(
@@ -552,12 +669,18 @@ export class AgentBackendClient implements BackendClient {
       if (existing) return existing;
     }
 
-    if (!parsed.text && parsed.images.length === 0 && !parsed.audio && !parsed.meta.device_geo) {
+    if (
+      !parsed.text &&
+      parsed.images.length === 0 &&
+      parsed.documents.length === 0 &&
+      !parsed.audio &&
+      !parsed.meta.device_geo
+    ) {
       throw new AppError({
         status: 400,
         code: "VALIDATION_ERROR",
         messageKey: "errors.validation",
-        message: "Message must contain text, photo, audio, or location",
+        message: "Message must contain text, photo, document, audio, or location",
       });
     }
 
@@ -572,7 +695,16 @@ export class AgentBackendClient implements BackendClient {
             p.kind === "redirect",
         ),
     );
-    if (hasTerminalOutcome && !parsed.meta.interrupt_id) {
+    const pendingFollowupClarifier = threadMessages
+      .flatMap((m) => m.parts)
+      .find(
+        (p): p is Extract<MessagePart, { kind: "clarifier" }> =>
+          isMessagePartKind(p, "clarifier") &&
+          !p.answered &&
+          (p.interruptId.startsWith("followup_") || p.interruptId.startsWith("res_feedback_")),
+      );
+
+    if (hasTerminalOutcome && !parsed.meta.interrupt_id && !pendingFollowupClarifier) {
       throw new AppError({
         status: 409,
         code: "CONVERSATION_COMPLETED",
@@ -582,12 +714,15 @@ export class AgentBackendClient implements BackendClient {
     }
 
     let clarifierMissingSlots: string[] = [];
+    let followupTarget: { caseId: string; requestId?: string } | undefined;
+    let resolutionFeedbackTarget: { caseId: string } | undefined;
 
-    if (parsed.meta.interrupt_id) {
+    const effectiveInterruptId = parsed.meta.interrupt_id ?? pendingFollowupClarifier?.interruptId;
+    if (effectiveInterruptId) {
       let matchedPart: Extract<MessagePart, { kind: "clarifier" }> | undefined;
       for (const msg of threadMessages) {
         for (const part of msg.parts) {
-          if (part.kind === "clarifier" && part.interruptId === parsed.meta.interrupt_id) {
+          if (part.kind === "clarifier" && part.interruptId === effectiveInterruptId) {
             matchedPart = part as Extract<MessagePart, { kind: "clarifier" }>;
           }
         }
@@ -606,6 +741,20 @@ export class AgentBackendClient implements BackendClient {
         matchedPart.answered = true;
         clarifierMissingSlots = matchedPart.slot ? [matchedPart.slot] : [];
       }
+      if (effectiveInterruptId.startsWith("res_feedback_")) {
+        const match = /^res_feedback_([^_]+)_/.exec(effectiveInterruptId);
+        const caseId = matchedPart?.caseId ?? match?.[1];
+        if (caseId) {
+          resolutionFeedbackTarget = { caseId };
+        }
+      } else if (effectiveInterruptId.startsWith("followup_")) {
+        const match = /^followup_([^_]+)_(.+)$/.exec(effectiveInterruptId);
+        const caseId = matchedPart?.caseId ?? match?.[1];
+        const reqId = match?.[2];
+        if (caseId) {
+          followupTarget = { caseId, ...(reqId ? { requestId: reqId } : {}) };
+        }
+      }
       convRecord.summary.pending_interrupt_id = undefined;
     }
 
@@ -616,6 +765,15 @@ export class AgentBackendClient implements BackendClient {
     }
     for (const img of parsed.images) {
       userParts.push({ kind: "image", url: img.dataUrl });
+    }
+    for (const doc of parsed.documents) {
+      userParts.push({
+        kind: "document",
+        url: doc.dataUrl,
+        name: doc.name,
+        mimeType: doc.mimeType,
+        sizeBytes: doc.bytes.byteLength,
+      });
     }
     if (parsed.audio) {
       userParts.push({ kind: "audio", url: parsed.audio.dataUrl, durationMs: 0 });
@@ -649,8 +807,18 @@ export class AgentBackendClient implements BackendClient {
     store.messages.set(conversationId, threadMessages);
 
     convRecord.summary.updated_at = nowIso;
-    if (parsed.text && !parsed.meta.interrupt_id) {
-      convRecord.summary.title = parsed.text.slice(0, 42);
+    if (
+      parsed.text &&
+      !GREETING_ONLY_TITLE_RE.test(parsed.text) &&
+      isDefaultOrGreetingTitle(convRecord.summary.title)
+    ) {
+      convRecord.summary.title = truncateCleanTitle(parsed.text);
+    } else if (
+      convRecord.summary.title === "New request" ||
+      convRecord.summary.title === "नई बातचीत"
+    ) {
+      convRecord.summary.title = parsed.meta.locale === "en" ? "New complaint" : "नई शिकायत";
+      convRecord.summary.title_i18n = { en: "New complaint", hi: "नई शिकायत" };
     }
     convRecord.summary.last_message_preview =
       parsed.text || (parsed.meta.device_geo ? "Location shared" : "Attachment sent");
@@ -707,6 +875,9 @@ export class AgentBackendClient implements BackendClient {
       parsed,
       existingThreadId,
       clarifierMissingSlots,
+      followupTarget,
+      resolutionFeedbackTarget,
+      effectiveInterruptId,
       signal: ctx.signal,
     }).finally(() => {
       const pending = getPendingRunMap();
@@ -740,13 +911,25 @@ export class AgentBackendClient implements BackendClient {
     parsed: ParsedUploadPayload;
     existingThreadId: string | undefined;
     clarifierMissingSlots: string[];
+    followupTarget?: { caseId: string; requestId?: string };
+    resolutionFeedbackTarget?: { caseId: string };
+    effectiveInterruptId?: string;
     signal?: AbortSignal;
   }): Promise<void> {
     try {
-      let agentResponse: AgentThreadResponse;
-      const resumeThreadId = params.existingThreadId ?? params.parsed.meta.interrupt_id;
+      if (params.resolutionFeedbackTarget) {
+        await this.callResolutionFeedbackEndpoint(params, params.resolutionFeedbackTarget);
+        return;
+      }
+      if (params.followupTarget) {
+        await this.callFollowupEndpoint(params, params.followupTarget);
+        return;
+      }
 
-      if (params.parsed.meta.interrupt_id && resumeThreadId) {
+      let agentResponse: AgentThreadResponse;
+      const resumeThreadId = params.existingThreadId ?? params.effectiveInterruptId;
+
+      if (params.effectiveInterruptId && resumeThreadId) {
         agentResponse = await this.callClarifyEndpoint(
           resumeThreadId,
           params.parsed,
@@ -854,6 +1037,10 @@ export class AgentBackendClient implements BackendClient {
       const imgBlob = new Blob([img.bytes], { type: img.mimeType });
       fd.append("media_files", imgBlob, img.name);
     }
+    for (const doc of parsed.documents) {
+      const docBlob = new Blob([doc.bytes], { type: doc.mimeType });
+      fd.append("media_files", docBlob, doc.name);
+    }
 
     const res = await fetchWithTimeout(
       `${this.baseUrl}/api/v1/citizen/grievances/upload`,
@@ -890,51 +1077,74 @@ export class AgentBackendClient implements BackendClient {
     missingSlots: string[],
     signal?: AbortSignal,
   ): Promise<AgentThreadResponse> {
-    const reply: Record<string, unknown> = {};
-    if (parsed.text) {
-      reply.text = parsed.text;
-      const isLocationClarifier =
-        missingSlots.length === 0 ||
-        missingSlots.some((s) => /loc|ward|gp|block|area|jurisdiction/i.test(s));
-      if (isLocationClarifier && parsed.text.length <= 120) {
-        reply.ward_or_gp = parsed.text;
-      }
-    }
-
-    const geo = parsed.meta.device_geo ?? parsed.meta.exif_gps;
-    if (geo) {
-      reply.location = {
-        lat: geo.lat,
-        lon: geo.lng,
-        ...(geo.accuracy_m !== undefined ? { accuracy_m: geo.accuracy_m } : {}),
-        source: parsed.meta.device_geo ? "device_gps" : "exif",
-      };
-    }
-
-    if (parsed.audio) {
-      reply.audio = {
-        audio_b64: Buffer.from(parsed.audio.bytes).toString("base64"),
-        mime_type: parsed.audio.mimeType,
-      };
-    }
-
-    if (parsed.images.length > 0) {
-      reply.vision = parsed.images.map((img) => ({
-        image_b64: Buffer.from(img.bytes).toString("base64"),
-        media_type: "photo",
-      }));
-    }
-
-    const res = await fetchWithTimeout(
-      `${this.baseUrl}/api/v1/citizen/grievances/${encodeURIComponent(threadId)}/clarify`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ reply }),
-      },
-      UPLOAD_TIMEOUT_MS,
-      signal,
+    const isLocationClarifier = missingSlots.some((s) =>
+      /loc|ward|gp|block|area|jurisdiction/i.test(s),
     );
+    const geo = parsed.meta.device_geo ?? parsed.meta.exif_gps;
+    const hasBinaryMedia =
+      parsed.images.length > 0 || parsed.documents.length > 0 || parsed.audio !== null;
+
+    let res: Response;
+    if (hasBinaryMedia) {
+      const fd = new FormData();
+      if (parsed.text) {
+        fd.set("text", parsed.text);
+        if (isLocationClarifier && parsed.text.length <= 120) {
+          fd.set("ward_or_gp", parsed.text);
+        }
+      }
+      if (geo) {
+        fd.set("lat", String(geo.lat));
+        fd.set("lon", String(geo.lng));
+      }
+      if (parsed.meta.locale) {
+        fd.set("language_hint", parsed.meta.locale);
+      }
+      if (parsed.audio) {
+        const audioBlob = new Blob([parsed.audio.bytes], { type: parsed.audio.mimeType });
+        fd.set("audio_file", audioBlob, parsed.audio.name);
+      }
+      for (const img of parsed.images) {
+        const imgBlob = new Blob([img.bytes], { type: img.mimeType });
+        fd.append("media_files", imgBlob, img.name);
+      }
+      for (const doc of parsed.documents) {
+        const docBlob = new Blob([doc.bytes], { type: doc.mimeType });
+        fd.append("media_files", docBlob, doc.name);
+      }
+      res = await fetchWithTimeout(
+        `${this.baseUrl}/api/v1/citizen/grievances/${encodeURIComponent(threadId)}/clarify/upload`,
+        { method: "POST", body: fd },
+        UPLOAD_TIMEOUT_MS,
+        signal,
+      );
+    } else {
+      const reply: Record<string, unknown> = {};
+      if (parsed.text) {
+        reply.text = parsed.text;
+        if (isLocationClarifier && parsed.text.length <= 120) {
+          reply.ward_or_gp = parsed.text;
+        }
+      }
+      if (geo) {
+        reply.location = {
+          lat: geo.lat,
+          lon: geo.lng,
+          ...(geo.accuracy_m !== undefined ? { accuracy_m: geo.accuracy_m } : {}),
+          source: parsed.meta.device_geo ? "device_gps" : "exif",
+        };
+      }
+      res = await fetchWithTimeout(
+        `${this.baseUrl}/api/v1/citizen/grievances/${encodeURIComponent(threadId)}/clarify`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ reply }),
+        },
+        UPLOAD_TIMEOUT_MS,
+        signal,
+      );
+    }
 
     if (!res.ok) {
       throw new AppError({
@@ -1035,17 +1245,32 @@ export class AgentBackendClient implements BackendClient {
         message: progressMessage,
       });
 
-      const slot = res.pending_interrupt?.missing_slots?.[0] ?? "location";
+      const slot = res.pending_interrupt?.missing_slots?.[0] ?? "issue_details";
       const rawPrompt =
         res.pending_interrupt?.prompt ??
-        "Please share the exact area or ward for your complaint.";
-      const clarifierText = buildBilingualClarifier(rawPrompt, slot);
-      const interruptId = res.thread_id;
+        "Hello! How can I assist you with a civic issue today?";
+      const clarifierText = buildBilingualClarifier(
+        rawPrompt,
+        slot,
+        res.pending_interrupt?.prompt_i18n,
+      );
+      const notedPoints =
+        res.pending_interrupt?.noted_points?.length
+          ? res.pending_interrupt.noted_points
+          : res.noted_points?.length
+            ? res.noted_points
+            : undefined;
+      const interruptId = `${res.thread_id}:${crypto.randomUUID().slice(0, 6)}`;
 
       if (convRecord) {
         convRecord.summary.pending_interrupt_id = interruptId;
         convRecord.summary.updated_at = nowIso;
         convRecord.summary.last_message_preview = clarifierText.question.slice(0, 60);
+        const derivedTitle = deriveIssueChatTitle(res, locale);
+        if (derivedTitle) {
+          convRecord.summary.title = derivedTitle.title;
+          convRecord.summary.title_i18n = derivedTitle.title_i18n;
+        }
       }
 
       const clarifierMessage: ChatMessage = {
@@ -1061,6 +1286,7 @@ export class AgentBackendClient implements BackendClient {
             slot,
             question: clarifierText.question,
             question_i18n: clarifierText.question_i18n,
+            ...(notedPoints ? { notedPoints } : {}),
             quickReplies: clarifierText.quickReplies,
             quickReplies_i18n: clarifierText.quickReplies_i18n,
             answered: false,
@@ -1098,6 +1324,11 @@ export class AgentBackendClient implements BackendClient {
       if (convRecord) {
         convRecord.summary.pending_interrupt_id = undefined;
         convRecord.summary.updated_at = nowIso;
+        const derivedTitle = deriveIssueChatTitle(res, locale);
+        if (derivedTitle) {
+          convRecord.summary.title = derivedTitle.title;
+          convRecord.summary.title_i18n = derivedTitle.title_i18n;
+        }
       }
 
       const reviewMsg: ChatMessage = {
@@ -1270,6 +1501,11 @@ export class AgentBackendClient implements BackendClient {
       convRecord.summary.pending_interrupt_id = undefined;
       convRecord.summary.updated_at = nowIso;
       convRecord.summary.last_message_preview = `${trackingId} · ${primaryDept.label}`;
+      const derivedTitle = deriveIssueChatTitle(res, locale, primaryDept);
+      if (derivedTitle) {
+        convRecord.summary.title = derivedTitle.title;
+        convRecord.summary.title_i18n = derivedTitle.title_i18n;
+      }
     }
 
     const agentMsg: ChatMessage = {
@@ -1288,6 +1524,286 @@ export class AgentBackendClient implements BackendClient {
       id: `evt_${crypto.randomUUID().slice(0, 8)}`,
       message: agentMsg,
     });
+
+    const triageConf = res.triage_output?.confidence ?? 1.0;
+    const clearJur = res.triage_output?.jurisdiction_clear ?? true;
+    if (masterCaseId && (triageConf < 0.85 || !clearJur)) {
+      setTimeout(() => {
+        void this.triggerDelayedAgentAudit(masterCaseId);
+      }, 3000);
+    }
+  }
+
+  private async triggerDelayedAgentAudit(caseId: string): Promise<void> {
+    try {
+      const res = await fetchWithTimeout(
+        `${this.baseUrl}/api/v1/official/cases/${encodeURIComponent(caseId)}/agent-audit`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ operator_id: "agent-auditor", force_check: false }),
+        },
+        60_000,
+      );
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        created_request?: unknown;
+        case?: unknown;
+      };
+      if (json.case) {
+        const parsedCase = AgentOfficialCaseSchema.safeParse(json.case);
+        if (parsedCase.success) syncOfficialCaseToPortalStore(parsedCase.data);
+      }
+      if (json.created_request) {
+        const parsedReq = AgentCaseFollowupSchema.safeParse(json.created_request);
+        if (parsedReq.success) {
+          reopenCitizenChatForInfoRequest({
+            caseId,
+            requestId: parsedReq.data.request_id,
+            requestedBy: "agent",
+            promptEn: parsedReq.data.prompt,
+            promptHi: parsedReq.data.prompt_hi ?? parsedReq.data.prompt,
+            requestedItems: parsedReq.data.requested_items,
+          });
+        }
+      }
+    } catch {
+      // Best-effort asynchronous completeness check
+    }
+  }
+
+  private async callFollowupEndpoint(
+    params: {
+      userId: string;
+      conversationId: string;
+      progressMessage: ChatMessage;
+      parsed: ParsedUploadPayload;
+      signal?: AbortSignal;
+    },
+    target: { caseId: string; requestId?: string },
+  ): Promise<void> {
+    const fd = new FormData();
+    fd.set("citizen_id", params.userId);
+    if (params.parsed.text) fd.set("text", params.parsed.text);
+    if (target.requestId) fd.set("request_id", target.requestId);
+    const geo = params.parsed.meta.device_geo ?? params.parsed.meta.exif_gps;
+    if (geo) {
+      fd.set("lat", String(geo.lat));
+      fd.set("lon", String(geo.lng));
+    }
+    if (params.parsed.meta.locale) {
+      fd.set("language_hint", params.parsed.meta.locale);
+    }
+    if (params.parsed.audio) {
+      const audioBlob = new Blob([params.parsed.audio.bytes], { type: params.parsed.audio.mimeType });
+      fd.set("audio_file", audioBlob, params.parsed.audio.name);
+    }
+    for (const img of params.parsed.images) {
+      const imgBlob = new Blob([img.bytes], { type: img.mimeType });
+      fd.append("media_files", imgBlob, img.name);
+    }
+    for (const doc of params.parsed.documents) {
+      const docBlob = new Blob([doc.bytes], { type: doc.mimeType });
+      fd.append("media_files", docBlob, doc.name);
+    }
+
+    const res = await fetchWithTimeout(
+      `${this.baseUrl}/api/v1/citizen/cases/${encodeURIComponent(target.caseId)}/followup`,
+      { method: "POST", body: fd },
+      UPLOAD_TIMEOUT_MS,
+      params.signal,
+    );
+    if (!res.ok) {
+      throw new AppError({
+        status: res.status === 429 ? 429 : 502,
+        code: res.status === 429 ? "RATE_LIMITED" : "UPSTREAM_ERROR",
+        messageKey: res.status === 429 ? "errors.rateLimited" : "errors.serviceUnavailable",
+        message: `Agent followup returned HTTP ${res.status}`,
+      });
+    }
+
+    const json = (await res.json()) as { case?: unknown };
+    if (json.case) {
+      const parsedCase = AgentOfficialCaseSchema.safeParse(json.case);
+      if (parsedCase.success) syncOfficialCaseToPortalStore(parsedCase.data);
+    }
+
+    markNotificationsForCaseRead(params.userId, target.caseId);
+
+    const store = getMockStore();
+    const nowIso = new Date().toISOString();
+    params.progressMessage.status = "delivered";
+    params.progressMessage.parts = [
+      { kind: "pipeline_progress", steps: buildPipelineSteps("all_done") },
+    ];
+    emitStoreSseEvent(params.conversationId, {
+      type: "message",
+      id: `evt_${crypto.randomUUID().slice(0, 8)}`,
+      message: params.progressMessage,
+    });
+
+    const enConfirm = `Thank you! Your requested information has been attached to complaint ${target.caseId} and forwarded to the assigned official desk.`;
+    const hiConfirm = `धन्यवाद! आपके द्वारा दी गई जानकारी/दस्तावेज़ शिकायत ${target.caseId} में जोड़ दिए गए हैं और संबंधित अधिकारी को भेज दिए गए हैं।`;
+
+    const confirmMsg: ChatMessage = {
+      id: `msg_${crypto.randomUUID().slice(0, 10)}`,
+      conversation_id: params.conversationId,
+      role: "agent",
+      created_at: nowIso,
+      status: "delivered",
+      parts: [
+        {
+          kind: "text",
+          text: enConfirm,
+          text_i18n: { en: enConfirm, hi: hiConfirm },
+          lang: params.parsed.meta.locale,
+        },
+      ],
+    };
+
+    const thread = store.messages.get(params.conversationId) ?? [];
+    for (const msg of thread) {
+      for (const p of msg.parts) {
+        if (isMessagePartKind(p, "clarifier") && !p.answered && p.interruptId.startsWith("followup_")) {
+          p.answered = true;
+        }
+      }
+    }
+    thread.push(confirmMsg);
+    store.messages.set(params.conversationId, thread);
+    const convRecord = store.conversations.get(params.conversationId);
+    if (convRecord) {
+      convRecord.summary.pending_interrupt_id = undefined;
+      convRecord.summary.updated_at = nowIso;
+      convRecord.summary.last_message_preview = `${target.caseId} · Follow-up sent`;
+    }
+    emitStoreSseEvent(params.conversationId, {
+      type: "message",
+      id: `evt_${crypto.randomUUID().slice(0, 8)}`,
+      message: confirmMsg,
+    });
+  }
+
+  private async callResolutionFeedbackEndpoint(
+    params: {
+      userId: string;
+      conversationId: string;
+      progressMessage: ChatMessage;
+      parsed: ParsedUploadPayload;
+      signal?: AbortSignal;
+    },
+    target: { caseId: string },
+  ): Promise<void> {
+    const classified = classifyResolutionDecision(params.parsed.text);
+    const hasAttachments =
+      params.parsed.images.length > 0 ||
+      params.parsed.documents.length > 0 ||
+      Boolean(params.parsed.audio);
+
+    const effectiveDecision =
+      classified.decision === "AMBIGUOUS" && hasAttachments ? "REOPEN" : classified.decision;
+
+    let escalatedToDm = false;
+    let routedToOperator: string | undefined;
+    let updatedUrgency: string | undefined;
+    let updatedScore: number | undefined;
+    let blockedByDmLock = false;
+
+    if (effectiveDecision !== "AMBIGUOUS") {
+      if (hasAttachments) {
+        const fd = new FormData();
+        fd.set("citizen_id", params.userId);
+        if (params.parsed.text) fd.set("text", params.parsed.text);
+        if (params.parsed.meta.locale) fd.set("language_hint", params.parsed.meta.locale);
+        if (params.parsed.audio) {
+          const audioBlob = new Blob([params.parsed.audio.bytes], {
+            type: params.parsed.audio.mimeType,
+          });
+          fd.set("audio_file", audioBlob, params.parsed.audio.name);
+        }
+        for (const img of params.parsed.images) {
+          const imgBlob = new Blob([img.bytes], { type: img.mimeType });
+          fd.append("media_files", imgBlob, img.name);
+        }
+        for (const doc of params.parsed.documents) {
+          const docBlob = new Blob([doc.bytes], { type: doc.mimeType });
+          fd.append("media_files", docBlob, doc.name);
+        }
+        await fetchWithTimeout(
+          `${this.baseUrl}/api/v1/citizen/cases/${encodeURIComponent(target.caseId)}/followup`,
+          { method: "POST", body: fd },
+          UPLOAD_TIMEOUT_MS,
+          params.signal,
+        ).catch(() => {});
+      }
+
+      const res = await fetchWithTimeout(
+        `${this.baseUrl}/api/v1/citizen/cases/${encodeURIComponent(target.caseId)}/resolution-feedback`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            decision: effectiveDecision,
+            comment:
+              classified.comment ??
+              (hasAttachments ? params.parsed.text || "Verification attachment uploaded" : undefined),
+            citizen_id: params.userId,
+            language_hint: params.parsed.meta.locale,
+          }),
+        },
+        LOOKUP_TIMEOUT_MS,
+        params.signal,
+      );
+      if (res.status === 409) {
+        blockedByDmLock = true;
+      } else if (!res.ok) {
+        throw new AppError({
+          status: res.status === 429 ? 429 : 502,
+          code: res.status === 429 ? "RATE_LIMITED" : "UPSTREAM_ERROR",
+          messageKey: res.status === 429 ? "errors.rateLimited" : "errors.serviceUnavailable",
+          message: `Agent resolution-feedback returned HTTP ${res.status}`,
+        });
+      } else {
+        const json = (await res.json()) as {
+          case?: unknown;
+          verification?: { escalated_to_dm?: boolean; routed_to_operator?: string };
+        };
+        escalatedToDm = Boolean(json.verification?.escalated_to_dm);
+        routedToOperator = json.verification?.routed_to_operator;
+        if (json.case) {
+          const parsedCase = AgentOfficialCaseSchema.safeParse(json.case);
+          if (parsedCase.success) {
+            syncOfficialCaseToPortalStore(parsedCase.data);
+            updatedUrgency = parsedCase.data.urgency ? String(parsedCase.data.urgency) : undefined;
+            updatedScore = parsedCase.data.urgency_score ?? undefined;
+          }
+        }
+      }
+    }
+
+    params.progressMessage.status = "delivered";
+    params.progressMessage.parts = [
+      { kind: "pipeline_progress", steps: buildPipelineSteps("all_done") },
+    ];
+    emitStoreSseEvent(params.conversationId, {
+      type: "message",
+      id: `evt_${crypto.randomUUID().slice(0, 8)}`,
+      message: params.progressMessage,
+    });
+
+    applyCitizenResolutionDecisionToStore({
+      userId: params.userId,
+      conversationId: params.conversationId,
+      caseId: target.caseId,
+      decision: effectiveDecision,
+      comment: classified.comment,
+      locale: params.parsed.meta.locale,
+      escalatedToDm,
+      routedToOperator,
+      urgency: updatedUrgency,
+      urgencyScore: updatedScore,
+      blockedByDmLock,
+    });
   }
 
   private async fetchOfficialCase(
@@ -1304,7 +1820,37 @@ export class AgentBackendClient implements BackendClient {
       if (!res.ok) return null;
       const json = (await res.json()) as unknown;
       const parsed = AgentOfficialCaseSchema.safeParse(json);
-      return parsed.success ? parsed.data : null;
+      if (parsed.success) {
+        const rep = parsed.data.metadata?.resolution_report as
+          | { report_en?: string; report_hi?: string; resolution_notes?: string; round?: number }
+          | undefined;
+        const cv = parsed.data.metadata?.citizen_verification as
+          | { status?: string; round?: number; reopen_count?: number }
+          | undefined;
+        const dmClosed = Boolean(
+          parsed.data.metadata?.dm_closed ||
+            String(cv?.status ?? "").toUpperCase() === "DM_FINAL_CLOSED",
+        );
+        if (
+          parsed.data.status.toUpperCase() === "CLOSED" &&
+          rep &&
+          (rep.report_en || rep.report_hi)
+        ) {
+          notifyCitizenOfResolutionReport({
+            caseId: parsed.data.case_id,
+            resolutionNotes: rep.resolution_notes ?? "",
+            reportEn: rep.report_en ?? rep.report_hi ?? "",
+            reportHi: rep.report_hi ?? rep.report_en ?? "",
+            department: parsed.data.department ?? undefined,
+            round: rep.round ?? cv?.round ?? 1,
+            verificationStatus: cv?.status,
+            reopenCount: cv?.reopen_count ?? 0,
+            dmClosed,
+          });
+        }
+        return parsed.data;
+      }
+      return null;
     } catch {
       return null;
     }
@@ -1385,5 +1931,20 @@ export class AgentBackendClient implements BackendClient {
     }
 
     return record.detail;
+  }
+
+  listNotifications(
+    accessToken: string,
+    _ctx: BackendRequestContext,
+  ): Promise<NotificationsListResponse> {
+    return this.mockImpl.listNotifications(accessToken);
+  }
+
+  markNotificationsRead(
+    accessToken: string,
+    params: { notificationId?: string; conversationId?: string; all?: boolean },
+    _ctx: BackendRequestContext,
+  ): Promise<NotificationsListResponse> {
+    return this.mockImpl.markNotificationsRead(accessToken, params);
   }
 }

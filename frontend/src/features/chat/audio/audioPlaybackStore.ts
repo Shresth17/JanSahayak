@@ -27,6 +27,22 @@ function containsDevanagari(text: string): boolean {
   return /[\u0900-\u097F]/.test(text);
 }
 
+function getDevanagariLetterRatio(text: string): number {
+  const letters = text.match(/[\u0900-\u097FA-Za-z]/g);
+  if (!letters || letters.length === 0) return 0;
+  const devanagariCount = letters.filter((ch) => /[\u0900-\u097F]/.test(ch)).length;
+  return devanagariCount / letters.length;
+}
+
+function normalizeTextForSpeech(text: string): string {
+  return text
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/([A-Za-z0-9])_([A-Za-z0-9])/g, "$1 $2")
+    .replace(/_/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function pickVoiceForLocale(
   voices: SpeechSynthesisVoice[],
   targetLocale: string,
@@ -151,11 +167,17 @@ export const useAudioPlaybackStore = create<AudioPlaybackState>((set, get) => {
         "speechSynthesis" in window &&
         typeof SpeechSynthesisUtterance !== "undefined"
       ) {
-        const utterance = new SpeechSynthesisUtterance(textFallback);
+        const speechText = normalizeTextForSpeech(textFallback);
+        const utterance = new SpeechSynthesisUtterance(speechText || textFallback);
         const voices = window.speechSynthesis.getVoices();
-        // Match script if text is untranslated Devanagari while voiceLocale is English
+        const devRatio = getDevanagariLetterRatio(speechText);
+        const hasLatin = /[A-Za-z]/.test(speechText);
         const effectiveLang =
-          locale === "en" && containsDevanagari(textFallback) ? "hi" : (locale ?? "hi");
+          containsDevanagari(speechText) && devRatio >= 0.2
+            ? "hi"
+            : hasLatin
+              ? "en"
+              : (locale ?? "hi");
         const match = pickVoiceForLocale(voices, effectiveLang);
         if (match) {
           utterance.voice = match;

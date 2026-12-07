@@ -34,10 +34,14 @@ class AgentState(TypedDict, total=False):
     p0_master_id: str | None
     p0_desk_queue: str | None
 
-    # Active Clarification Interrupt (max 1 turn)
+    # Active Clarification Interrupt / Multi-turn Conversational Intake
     clarify_retries: int
     clarification_prompt: str | None
+    clarification_prompt_i18n: dict[str, str] | None
     clarification_missing_slots: list[str]
+    conversation_history: list[dict[str, str]]
+    noted_points: list[str]
+    intake_evaluation: dict[str, Any] | None
 
     # Node 3: Semantic Triage + Bounded Self-Correction + HITL Triage
     triage_raw_json: str | None

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { AppError } from "@/core/api/errors";
+import { inferRoleFromDepartment, type OfficialPortalRole } from "@/core/official/portals";
 import { OFFICIAL_COOKIE_MAX_AGE_S, OFFICIAL_COOKIE_NAME } from "@/core/session/cookies";
 
 export const OfficialLoginRequestSchema = z.object({
@@ -18,6 +19,7 @@ export const OfficialLoginRequestSchema = z.object({
 export interface OfficialSession {
   operator_id: string;
   department: string;
+  role: OfficialPortalRole;
   exp: number;
 }
 
@@ -65,9 +67,11 @@ export function createOfficialToken(params: {
   operatorId: string;
   department?: string;
 }): { token: string; session: OfficialSession } {
+  const department = params.department?.trim() || "ALL";
   const session: OfficialSession = {
     operator_id: params.operatorId,
-    department: params.department?.trim() || "ALL",
+    department,
+    role: inferRoleFromDepartment(department),
     exp: Math.floor(Date.now() / 1000) + OFFICIAL_COOKIE_MAX_AGE_S,
   };
   const encoded = Buffer.from(JSON.stringify(session), "utf8").toString("base64url");
@@ -93,9 +97,11 @@ export function verifyOfficialToken(token: string | undefined): OfficialSession 
     const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as OfficialSession;
     if (!parsed.operator_id || typeof parsed.exp !== "number") return null;
     if (parsed.exp <= Math.floor(Date.now() / 1000)) return null;
+    const dept = parsed.department || "ALL";
     return {
       operator_id: parsed.operator_id,
-      department: parsed.department || "ALL",
+      department: dept,
+      role: parsed.role ?? inferRoleFromDepartment(dept),
       exp: parsed.exp,
     };
   } catch {

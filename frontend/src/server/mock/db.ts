@@ -4,6 +4,7 @@ import type {
   ConversationSummary,
   GeoOption,
   NotificationPrefs,
+  PortalNotification,
   SendMessageResponse,
   SseEvent,
   TicketDetail,
@@ -65,6 +66,7 @@ export interface MockStore {
   idempotency: Map<string, SendMessageResponse>;
   sseSubscribers: Map<string, Set<(event: SseEvent) => void>>;
   agentThreadIdByConv: Map<string, string>;
+  notifications: Map<string, PortalNotification[]>;
   activeCartridgeId: MockCartridgeId;
   geoData: {
     district: GeoOption[];
@@ -91,6 +93,7 @@ function createInitialMockStore(): MockStore {
     idempotency: new Map(),
     sseSubscribers: new Map(),
     agentThreadIdByConv: new Map(),
+    notifications: new Map(),
     activeCartridgeId: "up-jansunwai-1076",
     geoData: {
       district: [

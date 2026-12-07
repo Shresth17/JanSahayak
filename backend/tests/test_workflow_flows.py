@@ -558,7 +558,8 @@ def test_daily_urgency_escalation_and_freeze_on_work_started(build_test_service)
     air_case = air_res["master_case_id"]
     assert air_res["routing_decision"]["urgency_score"] == 58.0
     assert air_res["routing_decision"]["daily_urgency_escalation"] is False
-    assert air_res["routing_decision"]["daily_urgency_increment"] == 0.0
+    assert air_res["routing_decision"]["daily_urgency_increment"] == 1.0
+    assert "ANTI_STARVATION_AGING" in air_res["routing_decision"]["policy_tags"]
 
     # Case 2: Pothole / school hazard -> lower initial score (45/100) + 10/day escalation
     school_res = svc.submit_grievance(
@@ -581,13 +582,20 @@ def test_daily_urgency_escalation_and_freeze_on_work_started(build_test_service)
     day0 = svc.repo.list_cases(as_of=now)
     assert [c["case_id"] for c in day0] == [air_case, school_case]
 
-    # Day 2 unseen: Pothole gains 2 * 10 = +20 -> 65.0 (P1) and overtakes air pollution (58.0 P2)!
+    # Day 2 unseen: Pothole gains 2 * 10 = +20 -> 65.0 (P1) and overtakes air pollution (58 + 2 * 1 = 60.0 P2)!
     day2 = svc.repo.list_cases(as_of=now + timedelta(days=2, minutes=1))
     assert [c["case_id"] for c in day2] == [school_case, air_case]
     assert day2[0]["urgency_score"] == 65.0
     assert day2[0]["urgency"] == "P1"
     assert day2[0]["days_unseen"] == 2
-    assert day2[1]["urgency_score"] == 58.0
+    assert day2[1]["urgency_score"] == 60.0
+    assert day2[1]["daily_urgency_added"] == 2.0
+
+    # Anti-starvation: after 15 days unseen, air pollution climbs to 58 + 15 * 1 = 73.0 (P1) so it is never starved
+    day15_air = svc.repo.get_case(air_case, as_of=now + timedelta(days=15, minutes=1))
+    assert day15_air is not None
+    assert day15_air["urgency_score"] == 73.0
+    assert day15_air["urgency"] == "P1"
 
     # Day 4 unseen: Pothole reaches 85.0 (P0), Day 20 caps strictly at 100.0
     day4_school = svc.repo.get_case(school_case, as_of=now + timedelta(days=4, minutes=1))
@@ -599,7 +607,7 @@ def test_daily_urgency_escalation_and_freeze_on_work_started(build_test_service)
     assert day20_school is not None
     assert day20_school["urgency_score"] == 100.0
 
-    # Official starts work (IN_PROGRESS): accrued score at work start freezes daily aging
+    # Official starts work (IN_PROGRESS): accrued score at work start freezes daily aging for both explicit and anti-starvation cases
     updated = svc.repo.update_case_status(
         school_case,
         status="IN_PROGRESS",
@@ -613,6 +621,19 @@ def test_daily_urgency_escalation_and_freeze_on_work_started(build_test_service)
     assert future_after_start is not None
     assert future_after_start["urgency_score"] == frozen_score
     assert future_after_start["daily_urgency_added"] == 0.0
+
+    updated_air = svc.repo.update_case_status(
+        air_case,
+        status="IN_PROGRESS",
+        operator_id="off-1",
+        notes="Inspection started",
+    )
+    assert updated_air is not None
+    frozen_air_score = updated_air["urgency_score"]
+    future_air = svc.repo.get_case(air_case, as_of=now + timedelta(days=30))
+    assert future_air is not None
+    assert future_air["urgency_score"] == frozen_air_score
+    assert future_air["daily_urgency_added"] == 0.0
 
 
 def test_self_correction_rejects_invalid_daily_escalation_combo(build_test_service) -> None:
@@ -649,3 +670,179 @@ def test_self_correction_rejects_invalid_daily_escalation_combo(build_test_servi
     assert res["status"] == "TICKETED"
     assert attempts["count"] == 2
     assert "self_correction" in [e["node"] for e in res["audit_log"]]
+
+
+def test_multi_turn_conversational_intake_never_tickets_greeting(build_test_service) -> None:
+    class StubIntakeChat:
+        def evaluate_turn(self, conversation_history, noted_points, canonical, turn):
+            latest = conversation_history[-1]["text"].lower() if conversation_history else ""
+            if "hii" in latest and turn == 1:
+                return {
+                    "intent": "greeting_or_chitchat",
+                    "has_actionable_issue": False,
+                    "has_specific_location": False,
+                    "user_confirmed_submit": False,
+                    "noted_points": [],
+                    "synthesized_issue": "",
+                    "missing_info": ["issue_description"],
+                    "assistant_reply_en": "Hello! How can I help you with a civic issue today?",
+                    "assistant_reply_hi": "नमस्ते! आज मैं आपकी किस नागरिक समस्या में मदद कर सकता हूँ?",
+                }
+            if "water" in latest and "ward" not in latest:
+                return {
+                    "intent": "incomplete_complaint",
+                    "has_actionable_issue": True,
+                    "has_specific_location": False,
+                    "user_confirmed_submit": False,
+                    "noted_points": ["Water pipeline burst outside house"],
+                    "synthesized_issue": "Water pipeline burst outside house",
+                    "missing_info": ["specific_location", "duration"],
+                    "assistant_reply_en": "I noted that a water pipe is burst outside your house. Could you share the exact ward/locality and how long this has been happening?",
+                    "assistant_reply_hi": "मैंने नोट किया है कि आपके घर के बाहर पानी की पाइप फटी है। कृपया सटीक वार्ड/स्थान और यह समस्या कब से है, बताएं।",
+                }
+            return {
+                "intent": "ready_to_register",
+                "has_actionable_issue": True,
+                "has_specific_location": True,
+                "user_confirmed_submit": True,
+                "noted_points": [
+                    "Water pipeline burst outside house",
+                    "Location: Ward 12 Gomti Nagar near Shiv Mandir (since 2 days)",
+                ],
+                "synthesized_issue": "Water pipeline burst since 2 days at Ward 12 Gomti Nagar near Shiv Mandir",
+                "missing_info": [],
+                "assistant_reply_en": "Thank you, registering your complaint now.",
+                "assistant_reply_hi": "धन्यवाद, आपकी शिकायत दर्ज की जा रही है।",
+            }
+
+        def craft_followup_demand(self, case_summary, raw_instruction, requested_items):
+            return {"en": raw_instruction, "hi": raw_instruction}
+
+        def audit_case_completeness(self, case_summary, location_text, attachments_count, triage_output, existing_followups):
+            return {"needs_followup": False, "requested_items": [], "prompt_en": "", "prompt_hi": "", "rationale": ""}
+
+    svc = build_test_service()
+    svc.adapters.intake_chat = StubIntakeChat()
+
+    # Turn 1: Greeting even with profile default ward_or_gp MUST NOT create a ticket
+    t1 = svc.submit_grievance(
+        IntakeRequest(
+            payload=RawPayload(
+                citizen_id="cit-chat-1",
+                text="hii",
+                ward_or_gp="Lucknow",
+            )
+        )
+    )
+    assert t1["status"] == "INTERRUPTED_ACTIVE_CLARIFICATION"
+    assert t1["master_case_id"] is None
+    assert "civic issue" in t1["pending_interrupt"]["prompt"]
+
+    # Turn 2: Partial grievance -> agent notes point and asks for location/duration
+    t2 = svc.resume_clarification(
+        t1["thread_id"],
+        ClarifyResumeRequest(reply=DeltaPayload(text="Water pipe burst outside my house")),
+    )
+    assert t2["status"] == "INTERRUPTED_ACTIVE_CLARIFICATION"
+    assert t2["noted_points"] == ["Water pipeline burst outside house"]
+
+    # Turn 3: Specific location given -> agent proceeds to triage and registers ticket
+    t3 = svc.resume_clarification(
+        t1["thread_id"],
+        ClarifyResumeRequest(
+            reply=DeltaPayload(
+                text="Ward 12 Gomti Nagar near Shiv Mandir, since 2 days",
+                ward_or_gp="Ward 12 Gomti Nagar",
+            )
+        ),
+    )
+    assert t3["status"] == "TICKETED"
+    assert t3["master_case_id"] is not None
+    assert len(t3["noted_points"]) == 2
+
+
+def test_anti_starvation_default_increment_promotes_old_low_urgency_case(build_test_service) -> None:
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    def triage_by_keyword(user_msg: str) -> str:
+        canon = json.loads(user_msg.split("Canonical multimodal intake:\n", 1)[1].split("\n\nAttempt", 1)[0])
+        desc = (canon.get("merged_description") or "").lower()
+        if "park bench" in desc:
+            return json.dumps(
+                {
+                    "service": "park_maintenance",
+                    "department": "General Municipal Grievance",
+                    "urgency": "P3",
+                    "urgency_score": 20.0,
+                    "daily_urgency_escalation": False,
+                    "daily_urgency_increment": 0.0,
+                    "escalation_reason": "Routine non-urgent request.",
+                    "sla_hours": 168,
+                    "confidence": 0.9,
+                    "jurisdiction_clear": True,
+                    "ward_or_gp": canon.get("ward_or_gp"),
+                    "issue_summary": "Broken park bench repainting needed",
+                    "rationale": "Low urgency non-escalating issue.",
+                }
+            )
+        return json.dumps(
+            {
+                "service": "general_civic_complaint",
+                "department": "General Municipal Grievance",
+                "urgency": "P2",
+                "urgency_score": 50.0,
+                "daily_urgency_escalation": False,
+                "daily_urgency_increment": 0.0,
+                "sla_hours": 72,
+                "confidence": 0.9,
+                "jurisdiction_clear": True,
+                "ward_or_gp": canon.get("ward_or_gp"),
+                "issue_summary": "New medium priority municipal complaint",
+                "rationale": "Fresh P2 issue arriving weeks later.",
+            }
+        )
+
+    svc = build_test_service(triage_override_fn=triage_by_keyword)
+
+    # 1. File a low-urgency P3 case with daily_urgency_escalation=False (starts at score=20.0)
+    old_res = svc.submit_grievance(
+        IntakeRequest(
+            payload=RawPayload(
+                citizen_id="starve-p3",
+                text="Broken park bench paint peeling in Sector 9 park",
+                location=GeoLocation(lat=28.61, lon=77.21),
+                ward_or_gp="Ward-9",
+            )
+        )
+    )
+    old_case_id = old_res["master_case_id"]
+    assert old_res["routing_decision"]["daily_urgency_increment"] == 1.0
+
+    # Backdate the P3 case anchor by 40 days to simulate waiting unseen while a fresh P2 arrives today
+    past_40d = (datetime.now(timezone.utc) - timedelta(days=40, minutes=1)).isoformat()
+    with svc.repo._lock, svc.repo._conn:
+        svc.repo._conn.execute(
+            "UPDATE master_cases SET created_at = ?, aging_anchor_at = ? WHERE case_id = ?",
+            (past_40d, past_40d, old_case_id),
+        )
+
+    new_res = svc.submit_grievance(
+        IntakeRequest(
+            payload=RawPayload(
+                citizen_id="fresh-p2",
+                text="New medium priority community hall complaint in Sector 2",
+                location=GeoLocation(lat=28.67, lon=77.27),
+                ward_or_gp="Ward-2",
+            )
+        )
+    )
+    new_case_id = new_res["master_case_id"]
+
+    ranked = svc.repo.list_cases()
+    # Aged P3 (20 + 40 * 1.0 = 60.0) MUST rank above fresh P2 (50.0) instead of starving
+    assert [c["case_id"] for c in ranked] == [old_case_id, new_case_id]
+    assert ranked[0]["urgency_score"] == 60.0
+    assert ranked[0]["urgency"] == "P2"
+    assert ranked[0]["anti_starvation_default"] is True
+    assert ranked[1]["urgency_score"] == 50.0
