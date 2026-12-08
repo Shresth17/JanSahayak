@@ -7,7 +7,12 @@ from typing import TYPE_CHECKING, Any
 
 from jansahayak.config import Settings
 from jansahayak.media import haversine_meters
-from jansahayak.rules.ontology import detect_civic_signal
+from jansahayak.rules.ontology import (
+    detect_all_civic_signals,
+    detect_civic_signal,
+    extract_deterministic_issue_items,
+    merge_llm_and_deterministic_issues,
+)
 from jansahayak.schemas.triage import CanonicalIntake, IntakeEvaluation, ModalityConflict
 from jansahayak.state import AgentState
 
@@ -28,6 +33,49 @@ def _dedup_append(parts: list[str], addition: str | None) -> None:
     cleaned = addition.strip()
     if cleaned and cleaned not in parts:
         parts.append(cleaned)
+
+
+def extract_location_notes(history: list[dict[str, Any]]) -> list[str]:
+    """Collect follow-up citizen turns that supply location/timing context without new issue keywords."""
+    notes: list[str] = []
+    for msg in history[1:]:
+        if not isinstance(msg, dict) or msg.get("role") != "citizen":
+            continue
+        txt = str(msg.get("text") or msg.get("content") or "").strip()
+        if txt and not detect_all_civic_signals(txt):
+            notes.append(txt)
+    return notes
+
+
+def format_issue_description(
+    issue: dict[str, Any],
+    ward_or_gp: Any,
+    landmark: Any,
+    vision_caption: Any = None,
+    extra_notes: list[str] | None = None,
+) -> str:
+    """Format a focused standalone issue description while preserving shared location & media context."""
+    desc = str(issue.get("description") or issue.get("title") or "").strip()
+    extras: list[str] = []
+    if ward_or_gp and str(ward_or_gp).lower() not in desc.lower():
+        extras.append(f"Ward/Area: {ward_or_gp}")
+    if landmark and str(landmark).lower() not in desc.lower():
+        extras.append(f"Near: {landmark}")
+    for note in extra_notes or []:
+        if note.lower() not in desc.lower():
+            extras.append(f"Location/Details: {note}")
+    if vision_caption and str(vision_caption) not in desc:
+        extras.append(f"Media: {vision_caption}")
+    return f"{desc} | {' | '.join(extras)}" if extras else desc
+
+
+def _prioritize_p0_issues(issues: list[dict[str, Any]], p0_threshold: float) -> list[dict[str, Any]]:
+    """Place any P0 safety issue first so primary graph P0 fast-path handles it first."""
+    if len(issues) <= 1:
+        return issues
+    p0 = [item for item in issues if float(item.get("hazard_score") or 0.0) >= p0_threshold]
+    non_p0 = [item for item in issues if float(item.get("hazard_score") or 0.0) < p0_threshold]
+    return p0 + non_p0
 
 
 def make_cross_modal_fusion_node(settings: Settings, adapters: AdapterBundle | None = None):
@@ -152,11 +200,29 @@ def make_cross_modal_fusion_node(settings: Settings, adapters: AdapterBundle | N
         noted_points: list[str] = list(state.get("noted_points") or [])
         has_actionable_issue = bool(desc_clean) and not is_trivial_greeting and "issue_description" not in missing_slots
         intake_eval_dict: dict[str, Any] | None = None
+        pending_multi_issues: list[dict[str, Any]] = []
+
+        if not is_trivial_greeting and desc_clean:
+            det_items = extract_deterministic_issue_items(desc_clean)
+            if len(det_items) >= 2:
+                pending_multi_issues = _prioritize_p0_issues(det_items, settings.hazard_p0_threshold)
+
+        focused_desc = merged_description
+        focused_hint = primary_issue
+        if len(pending_multi_issues) >= 2 and not missing_slots:
+            focused_desc = format_issue_description(
+                pending_multi_issues[0],
+                ward_or_gp=ward_or_gp,
+                landmark=landmark,
+                vision_caption=vision.get("caption"),
+                extra_notes=extract_location_notes(history),
+            )
+            focused_hint = str(pending_multi_issues[0].get("service_hint") or primary_issue or "")
 
         canonical = CanonicalIntake(
-            merged_description=merged_description,
+            merged_description=focused_desc,
             detected_languages=langs,
-            primary_issue_hint=primary_issue,
+            primary_issue_hint=focused_hint,
             location=effective_location,
             exif_location=exif_location,
             ward_or_gp=ward_or_gp,
@@ -184,9 +250,27 @@ def make_cross_modal_fusion_node(settings: Settings, adapters: AdapterBundle | N
                 turn=turn,
             )
             eval_obj = IntakeEvaluation.model_validate(raw_eval)
-            intake_eval_dict = eval_obj.model_dump()
-            noted_points = list(eval_obj.noted_points or noted_points)
+            citizen_text = " ".join(
+                str(msg.get("text") or msg.get("content") or "")
+                for msg in history
+                if msg.get("role") == "citizen"
+            )
             has_actionable_issue = bool(eval_obj.has_actionable_issue)
+            if has_actionable_issue:
+                pending_multi_issues = _prioritize_p0_issues(
+                    merge_llm_and_deterministic_issues(
+                        [item.model_dump() for item in eval_obj.issues],
+                        citizen_text=citizen_text,
+                        synthesized_fallback=eval_obj.synthesized_issue,
+                    ),
+                    settings.hazard_p0_threshold,
+                )
+            else:
+                pending_multi_issues = []
+
+            intake_eval_dict = eval_obj.model_dump()
+            intake_eval_dict["issues"] = pending_multi_issues
+            noted_points = list(eval_obj.noted_points or noted_points)
             has_specific_loc = bool(eval_obj.has_specific_location) or has_valid_gps
 
             if has_actionable_issue and eval_obj.synthesized_issue.strip():
@@ -213,10 +297,34 @@ def make_cross_modal_fusion_node(settings: Settings, adapters: AdapterBundle | N
                     if not missing_slots:
                         missing_slots.append("issue_details")
 
+            will_register = has_actionable_issue and (
+                (eval_obj.intent == "ready_to_register" and has_specific_loc)
+                or (bool(eval_obj.user_confirmed_submit) and has_valid_location)
+            )
+            final_desc = merged_description
+            final_hint = primary_issue or (eval_obj.synthesized_issue.strip()[:120] if has_actionable_issue else None)
+            if will_register and len(pending_multi_issues) >= 2:
+                final_desc = format_issue_description(
+                    pending_multi_issues[0],
+                    ward_or_gp=ward_or_gp,
+                    landmark=landmark,
+                    vision_caption=vision.get("caption"),
+                    extra_notes=extract_location_notes(history),
+                )
+                final_hint = (
+                    str(
+                        pending_multi_issues[0].get("service_hint")
+                        or pending_multi_issues[0].get("title")
+                        or final_hint
+                        or ""
+                    )[:120]
+                    or final_hint
+                )
+
             canonical = CanonicalIntake(
-                merged_description=merged_description,
+                merged_description=final_desc,
                 detected_languages=langs,
-                primary_issue_hint=primary_issue or (eval_obj.synthesized_issue.strip()[:120] if has_actionable_issue else None),
+                primary_issue_hint=final_hint,
                 location=effective_location,
                 exif_location=exif_location,
                 ward_or_gp=ward_or_gp,
@@ -238,6 +346,7 @@ def make_cross_modal_fusion_node(settings: Settings, adapters: AdapterBundle | N
             "conversation_history": history,
             "noted_points": noted_points,
             "intake_evaluation": intake_eval_dict,
+            "pending_multi_issues": pending_multi_issues,
             "delta_payload": None,
             "audit_log": [
                 {
@@ -247,6 +356,7 @@ def make_cross_modal_fusion_node(settings: Settings, adapters: AdapterBundle | N
                     "missing_slots": missing_slots,
                     "noted_points_count": len(noted_points),
                     "intake_intent": intake_eval_dict.get("intent") if intake_eval_dict else None,
+                    "issue_count": len(pending_multi_issues),
                 }
             ],
         }

@@ -143,6 +143,16 @@ class DispatchReceipt(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class IntakeIssueItem(BaseModel):
+    """Single distinct civic grievance extracted during multi-turn conversational intake."""
+
+    title: str = Field(..., min_length=2, max_length=120)
+    description: str = Field(..., min_length=3, max_length=600)
+    department_hint: str | None = Field(default=None, max_length=120)
+    service_hint: str | None = Field(default=None, max_length=120)
+    hazard_score: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
 class IntakeEvaluation(BaseModel):
     """Structured multi-turn conversational intake assessment."""
 
@@ -157,6 +167,7 @@ class IntakeEvaluation(BaseModel):
     user_confirmed_submit: bool = False
     noted_points: list[str] = Field(default_factory=list)
     synthesized_issue: str = ""
+    issues: list[IntakeIssueItem] = Field(default_factory=list)
     missing_info: list[str] = Field(default_factory=list)
     assistant_reply_en: str = ""
     assistant_reply_hi: str = ""

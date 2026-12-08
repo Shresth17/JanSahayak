@@ -42,6 +42,8 @@ class AgentState(TypedDict, total=False):
     conversation_history: list[dict[str, str]]
     noted_points: list[str]
     intake_evaluation: dict[str, Any] | None
+    pending_multi_issues: list[dict[str, Any]]
+    additional_outcomes: list[dict[str, Any]]
 
     # Node 3: Semantic Triage + Bounded Self-Correction + HITL Triage
     triage_raw_json: str | None

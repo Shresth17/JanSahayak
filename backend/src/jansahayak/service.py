@@ -13,13 +13,33 @@ from jansahayak.adapters.base import AdapterBundle
 from jansahayak.adapters.registry import build_adapters
 from jansahayak.config import Settings, get_settings
 from jansahayak.graph import build_jansahayak_graph
+from jansahayak.nodes import (
+    make_create_case_node,
+    make_dispatch_analytics_node,
+    make_fake_closure_node,
+    make_fold_case_node,
+    make_geo_semantic_radar_node,
+    make_p0_fast_path_node,
+    make_rules_engine_node,
+    make_semantic_triage_node,
+    route_geo_match,
+    self_correction_node,
+)
+from jansahayak.nodes.fusion import extract_location_notes, format_issue_description
 from jansahayak.observability import configure_langsmith
+from jansahayak.rules.ontology import (
+    detect_civic_signal,
+    get_department_for_service,
+    get_hazard_desk_mapping,
+    get_service_policy,
+)
 from jansahayak.schemas.payload import (
     ClarifyResumeRequest,
     IntakeRequest,
     ManualTriageResumeRequest,
     OperatorHitlResumeRequest,
 )
+from jansahayak.schemas.triage import TriageOutput
 from jansahayak.storage.base import CaseRepository
 from jansahayak.storage.factory import build_repository
 
@@ -131,6 +151,25 @@ class JanSahayakService:
                 master_case_id=values.get("master_case_id"),
             )
 
+        dispatches: list[dict[str, Any]] = []
+        if values.get("dispatch_result"):
+            dispatches.append(
+                {
+                    "master_case_id": values.get("master_case_id"),
+                    "case_action": values.get("case_action"),
+                    "is_p0_emergency": bool(values.get("is_p0_emergency")),
+                    "escalation_level": int(values.get("escalation_level") or 0),
+                    "unique_reporter_count": int(values.get("unique_reporter_count") or 0),
+                    "priority_score": float(values.get("priority_score") or 0.0),
+                    "triage_output": values.get("triage_output"),
+                    "routing_decision": values.get("routing_decision"),
+                    "dispatch_result": values.get("dispatch_result"),
+                }
+            )
+            for extra in values.get("additional_outcomes") or []:
+                if isinstance(extra, dict) and extra.get("dispatch_result"):
+                    dispatches.append(extra)
+
         return {
             "thread_id": thread_id,
             "status": status,
@@ -148,8 +187,209 @@ class JanSahayakService:
             "modality_conflicts": values.get("modality_conflicts") or [],
             "routing_decision": values.get("routing_decision"),
             "dispatch_result": values.get("dispatch_result"),
+            "dispatches": dispatches,
             "audit_log": values.get("audit_log") or [],
         }
+
+    @staticmethod
+    def _apply_node_update(state: dict[str, Any], update: dict[str, Any]) -> None:
+        audit = update.pop("audit_log", None)
+        state.update(update)
+        if audit:
+            state.setdefault("audit_log", []).extend(audit)
+
+    def _build_secondary_triage_fallback(
+        self,
+        issue_item: dict[str, Any],
+        desc: str,
+        focused_desc: str,
+        ward_or_gp: Any,
+        hazard_score: float,
+    ) -> dict[str, Any]:
+        sig = detect_civic_signal(desc)
+        svc = str(issue_item.get("service_hint") or (sig["service"] if sig else "general_civic_complaint"))
+        dept = str(issue_item.get("department_hint") or get_department_for_service(svc))
+        pol = get_service_policy(dept, svc)
+        urgency = "P1" if hazard_score >= 0.45 else "P2"
+        urgency_score = 70.0 if hazard_score >= 0.45 else 50.0
+        fallback = TriageOutput(
+            service=pol.service,
+            department=pol.department,
+            urgency=urgency,
+            urgency_score=urgency_score,
+            daily_urgency_escalation=hazard_score >= 0.45,
+            daily_urgency_increment=5.0 if hazard_score >= 0.45 else 0.0,
+            escalation_reason="Secondary issue routed automatically from verified multi-issue citizen intake.",
+            sla_hours=pol.default_sla_hours,
+            confidence=0.9,
+            jurisdiction_clear=True,
+            ward_or_gp=str(ward_or_gp) if ward_or_gp else None,
+            issue_summary=focused_desc[:490] if len(focused_desc) >= 5 else f"{pol.service}: {focused_desc}",
+            rationale="Classified from separated multi-issue citizen complaint details.",
+        )
+        return fallback.model_dump()
+
+    def _dispatch_single_secondary_issue(
+        self,
+        thread_id: str,
+        values: dict[str, Any],
+        issue_item: dict[str, Any],
+        seen_keys: set[tuple[str, str]],
+    ) -> dict[str, Any] | None:
+        base_canon = dict(values.get("canonical") or {})
+        desc = str(issue_item.get("description") or issue_item.get("title") or "").strip()
+        if not desc:
+            return None
+
+        ward = base_canon.get("ward_or_gp")
+        landmark = base_canon.get("landmark")
+        focused_desc = format_issue_description(
+            issue_item,
+            ward_or_gp=ward,
+            landmark=landmark,
+            extra_notes=extract_location_notes(list(values.get("conversation_history") or [])),
+        )
+
+        sec_sig = detect_civic_signal(desc)
+        sec_hazard = max(
+            float(issue_item.get("hazard_score") or 0.0),
+            float(sec_sig["hazard_score"]) if sec_sig else 0.0,
+        )
+        sec_hazard_cat = sec_sig.get("hazard_category") if sec_sig else None
+
+        sec_canon = dict(base_canon)
+        sec_canon["merged_description"] = focused_desc
+        sec_canon["primary_issue_hint"] = issue_item.get("service_hint") or issue_item.get("title")
+        sec_canon["modality_conflicts"] = []
+        sec_canon["hazard_score"] = round(sec_hazard, 4)
+        sec_canon["hazard_category"] = sec_hazard_cat
+
+        sec_state: dict[str, Any] = {
+            "thread_id": thread_id,
+            "citizen_hash": values.get("citizen_hash"),
+            "channel": values.get("channel") or "web",
+            "canonical": sec_canon,
+            "hazard_score": sec_hazard,
+            "hazard_category": sec_hazard_cat,
+            "modality_conflicts": [],
+            "noted_points": [
+                p
+                for p in (str(issue_item.get("title") or "").strip(), desc)
+                if p
+            ],
+            "intake_evaluation": values.get("intake_evaluation"),
+            "human_verified": False,
+            "json_retries": 0,
+            "triage_error": None,
+            "escalation_level": 0,
+            "unique_reporter_count": 1,
+            "priority_score": 1.0,
+            "audit_log": [],
+        }
+
+        rules_node = make_rules_engine_node(self.repo)
+        dispatch_node = make_dispatch_analytics_node(self.repo)
+
+        if sec_hazard >= self.settings.hazard_p0_threshold and sec_canon.get("location") is not None:
+            mapping = get_hazard_desk_mapping(sec_hazard_cat)
+            key = (mapping.department, mapping.service)
+            if key in seen_keys:
+                return None
+            seen_keys.add(key)
+            self._apply_node_update(sec_state, make_p0_fast_path_node(self.settings, self.repo)(sec_state))
+            self._apply_node_update(sec_state, rules_node(sec_state))
+            self._apply_node_update(sec_state, dispatch_node(sec_state))
+        else:
+            triage_node = make_semantic_triage_node(self.adapters)
+            for _ in range(self.settings.max_json_retries + 1):
+                self._apply_node_update(sec_state, triage_node(sec_state))
+                if sec_state.get("triage_output") is not None:
+                    break
+                self._apply_node_update(sec_state, self_correction_node(sec_state))
+
+            if sec_state.get("triage_output") is None:
+                sec_state["triage_output"] = self._build_secondary_triage_fallback(
+                    issue_item=issue_item,
+                    desc=desc,
+                    focused_desc=focused_desc,
+                    ward_or_gp=ward,
+                    hazard_score=sec_hazard,
+                )
+
+            triage = sec_state["triage_output"]
+            key = (str(triage.get("department") or ""), str(triage.get("service") or ""))
+            if key in seen_keys:
+                return None
+            seen_keys.add(key)
+
+            self._apply_node_update(sec_state, make_geo_semantic_radar_node(self.settings, self.adapters, self.repo)(sec_state))
+            geo_action = route_geo_match(sec_state)
+            if geo_action == "fold_case":
+                self._apply_node_update(sec_state, make_fold_case_node(self.settings, self.repo)(sec_state))
+            elif geo_action == "fake_closure":
+                self._apply_node_update(sec_state, make_fake_closure_node(self.settings, self.repo)(sec_state))
+            else:
+                self._apply_node_update(sec_state, make_create_case_node(self.repo)(sec_state))
+
+            self._apply_node_update(sec_state, rules_node(sec_state))
+            self._apply_node_update(sec_state, dispatch_node(sec_state))
+
+        return {
+            "master_case_id": sec_state.get("master_case_id"),
+            "case_action": sec_state.get("case_action"),
+            "is_p0_emergency": bool(sec_state.get("is_p0_emergency")),
+            "escalation_level": int(sec_state.get("escalation_level") or 0),
+            "unique_reporter_count": int(sec_state.get("unique_reporter_count") or 1),
+            "priority_score": float(sec_state.get("priority_score") or 1.0),
+            "triage_output": sec_state.get("triage_output"),
+            "routing_decision": sec_state.get("routing_decision"),
+            "dispatch_result": sec_state.get("dispatch_result"),
+            "issue_title": issue_item.get("title"),
+            "issue_description": focused_desc,
+        }
+
+    def _dispatch_remaining_issues(self, thread_id: str) -> bool:
+        cfg = self._config(thread_id)
+        snapshot = self.graph.get_state(cfg)
+        values = dict(snapshot.values or {})
+        pending = list(values.get("pending_multi_issues") or [])
+        existing_additional = list(values.get("additional_outcomes") or [])
+        if len(pending) <= 1 or existing_additional:
+            return False
+
+        primary_routing = values.get("routing_decision") or {}
+        primary_triage = values.get("triage_output") or {}
+        seen_keys: set[tuple[str, str]] = {
+            (
+                str(primary_routing.get("department") or primary_triage.get("department") or ""),
+                str(primary_routing.get("service") or primary_triage.get("service") or ""),
+            )
+        }
+
+        dispatched: list[dict[str, Any]] = []
+        for issue_item in pending[1:]:
+            if not isinstance(issue_item, dict):
+                continue
+            outcome = self._dispatch_single_secondary_issue(
+                thread_id=thread_id,
+                values=values,
+                issue_item=issue_item,
+                seen_keys=seen_keys,
+            )
+            if outcome and outcome.get("dispatch_result"):
+                dispatched.append(outcome)
+
+        if not dispatched:
+            return False
+
+        self.graph.update_state(cfg, {"additional_outcomes": dispatched})
+        return True
+
+    def _finalize_after_invoke(self, thread_id: str) -> dict[str, Any]:
+        info = self._inspect_thread(thread_id, persist=True)
+        if info.get("status") == "TICKETED" and self._dispatch_remaining_issues(thread_id):
+            return self._inspect_thread(thread_id, persist=True)
+        return info
 
     def submit_grievance(self, req: IntakeRequest) -> dict[str, Any]:
         thread_id = req.thread_id or f"THR-{uuid.uuid4().hex[:12].upper()}"
@@ -162,6 +402,8 @@ class JanSahayakService:
             "human_verified": False,
             "conversation_history": [],
             "noted_points": [],
+            "pending_multi_issues": [],
+            "additional_outcomes": [],
             "audit_log": [],
         }
         self.graph.invoke(
@@ -173,7 +415,7 @@ class JanSahayakService:
                 metadata={"channel": req.payload.channel},
             ),
         )
-        return self._inspect_thread(thread_id, persist=True)
+        return self._finalize_after_invoke(thread_id)
 
     def resume_clarification(self, thread_id: str, req: ClarifyResumeRequest) -> dict[str, Any]:
         info = self._inspect_thread(thread_id, persist=False)
@@ -188,7 +430,7 @@ class JanSahayakService:
                 tags=["clarify_resume"],
             ),
         )
-        return self._inspect_thread(thread_id, persist=True)
+        return self._finalize_after_invoke(thread_id)
 
     def resume_manual_triage(self, thread_id: str, req: ManualTriageResumeRequest) -> dict[str, Any]:
         info = self._inspect_thread(thread_id, persist=False)
@@ -204,7 +446,7 @@ class JanSahayakService:
                 metadata={"operator_id": req.operator_id},
             ),
         )
-        return self._inspect_thread(thread_id, persist=True)
+        return self._finalize_after_invoke(thread_id)
 
     def resume_operator_hitl(self, thread_id: str, req: OperatorHitlResumeRequest) -> dict[str, Any]:
         info = self._inspect_thread(thread_id, persist=False)
@@ -220,7 +462,7 @@ class JanSahayakService:
                 metadata={"operator_id": req.operator_id, "action": req.action},
             ),
         )
-        return self._inspect_thread(thread_id, persist=True)
+        return self._finalize_after_invoke(thread_id)
 
     def get_thread_status(self, thread_id: str) -> dict[str, Any]:
         return self._inspect_thread(thread_id, persist=False)

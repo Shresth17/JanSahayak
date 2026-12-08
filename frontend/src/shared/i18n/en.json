@@ -147,9 +147,11 @@
     "clarifierAnswered": "Response recorded",
     "clarifierAlreadyResolved": "This question was already answered.",
     "conversationCompletedWithId": "Complaint {id} is registered and routed. Start a new complaint to report another issue.",
+    "conversationCompletedMultiple": "{count} complaints registered and routed ({ids}). Start a new complaint to report more issues.",
     "conversationCompletedGeneric": "This request has been submitted. Start a new complaint to report another issue.",
     "conversationCompletedError": "This complaint is already registered. Please start a new complaint.",
     "viewTicketStatus": "View status",
+    "viewTicketById": "View {id}",
     "status": {
       "queued": "Queued",
       "uploading": "Uploading",

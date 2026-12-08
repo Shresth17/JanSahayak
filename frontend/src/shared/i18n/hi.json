@@ -147,9 +147,11 @@
     "clarifierAnswered": "उत्तर दर्ज किया गया",
     "clarifierAlreadyResolved": "इस प्रश्न का उत्तर पहले ही दर्ज किया जा चुका है।",
     "conversationCompletedWithId": "शिकायत {id} दर्ज कर ली गई है और संबंधित विभाग को भेज दी गई है। नई समस्या दर्ज करने के लिए 'नई शिकायत' चुनें।",
+    "conversationCompletedMultiple": "{count} शिकायतें दर्ज कर ली गई हैं और संबंधित विभागों को भेज दी गई हैं ({ids})। नई समस्या दर्ज करने के लिए 'नई शिकायत' चुनें।",
     "conversationCompletedGeneric": "आपका अनुरोध दर्ज हो चुका है। नई समस्या दर्ज करने के लिए 'नई शिकायत' चुनें।",
     "conversationCompletedError": "यह शिकायत पहले ही दर्ज की जा चुकी है। कृपया नई शिकायत शुरू करें।",
     "viewTicketStatus": "स्थिति देखें",
+    "viewTicketById": "{id} देखें",
     "status": {
       "queued": "कतार में",
       "uploading": "अपलोड हो रहा है",

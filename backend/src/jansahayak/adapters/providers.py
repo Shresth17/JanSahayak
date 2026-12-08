@@ -15,12 +15,17 @@ from langsmith import traceable
 from jansahayak.media import extract_exif_gps, extract_video_keyframe_b64
 from jansahayak.observability import redact_raw_text_input
 from jansahayak.privacy import clean_noise, detect_language, mask_pii
-from jansahayak.rules.ontology import detect_civic_signal, ontology_prompt_reference
+from jansahayak.rules.ontology import (
+    detect_civic_signal,
+    merge_llm_and_deterministic_issues,
+    ontology_prompt_reference,
+)
 from jansahayak.schemas.payload import AudioInput, GeoLocation, VisionInput
 from jansahayak.schemas.triage import (
     AudioExtraction,
     FollowupAuditDecision,
     IntakeEvaluation,
+    IntakeIssueItem,
     TextExtraction,
     VisionExtraction,
 )
@@ -641,7 +646,8 @@ class IntakeChatAdapterImpl:
             "6. If user_confirmed_submit=true and location+issue exist, register even if supporting photo/document isn't uploaded yet, and optionally set needs_post_dispatch_followup=true + recommended_followup_prompt if a photo or document would materially help verification.\n"
             "7. Always fill BOTH assistant_reply_en (natural English) and assistant_reply_hi (natural Hindi). Keep replies helpful and concise (2-4 sentences). "
             "CRITICAL SCRIPT RULE: assistant_reply_hi MUST ALWAYS be written strictly in Devanagari Hindi script (देवनागरी लिपि, e.g. 'मुझे समझ आता है कि आपकी बाइक चोरी हो गई है...'), NEVER in Romanized/Latin Hinglish (NEVER 'Mujhe...', 'Aapki...', 'Kripya...') even if the citizen typed in Hinglish!\n"
-            "8. Generate a short 3-6 word topic title (max 48 chars) summarizing the specific civic issue even on incomplete_complaint turns as soon as has_actionable_issue=true, in BOTH English (chat_title_en, e.g. 'Drinking Water Supply Shortage', 'Broken Road Potholes - Ward 12') and Devanagari Hindi (chat_title_hi, e.g. 'पेयजल आपूर्ति की समस्या'). Leave both empty '' ONLY when intent is greeting_or_chitchat or question_only.\n"
+            "8. Generate a short 3-6 word topic title (max 48 chars) summarizing the specific civic issue even on incomplete_complaint turns as soon as has_actionable_issue=true, in BOTH English (chat_title_en, e.g. 'Drinking Water Supply Shortage', 'Water Supply & Electricity Outage') and Devanagari Hindi (chat_title_hi, e.g. 'जल आपूर्ति और बिजली कटौती'). Leave both empty '' ONLY when intent is greeting_or_chitchat or question_only.\n"
+            "9. MULTI-ISSUE EXTRACTION (CRITICAL): A citizen may report TWO OR MORE distinct civic problems in a single message or across turns in this conversation (e.g., 'water supply is not working AND electricity is gone', 'broken streetlight AND garbage dumping', 'pothole AND overflowing drain'). Whenever distinct civic problems exist (especially across different municipal departments or distinct repairs), NEVER merge them into one vague complaint or drop any issue! Populate the 'issues' array with ONE entry per distinct problem (or 1 entry for a single-issue complaint), each containing a concise 'title', a complete standalone 'description' (carrying the shared location/ward/landmark and relevant duration for that issue), 'department_hint' (one of: 'Electricity & Streetlighting', 'Water Supply & Jal Board', 'Public Works & Roads', 'Solid Waste & Sanitation', 'Drainage & Sewerage', 'Fire & Disaster Response', 'Disaster & Structural Safety', 'General Municipal Grievance'), 'service_hint', and 'hazard_score' (0.0..1.0). If details or location for any of those issues are still missing, ask about all unclear items concisely BEFORE setting intent='ready_to_register'.\n"
             "Return ONLY valid JSON matching:\n"
             "{\n"
             '  "intent": "greeting_or_chitchat" | "question_only" | "incomplete_complaint" | "ready_to_register",\n'
@@ -650,6 +656,7 @@ class IntakeChatAdapterImpl:
             '  "user_confirmed_submit": boolean,\n'
             '  "noted_points": [string, ...],\n'
             '  "synthesized_issue": string,\n'
+            '  "issues": [{"title": string, "description": string, "department_hint": string, "service_hint": string, "hazard_score": number}, ...],\n'
             '  "missing_info": [string, ...],\n'
             '  "assistant_reply_en": string,\n'
             '  "assistant_reply_hi": string,\n'
@@ -675,6 +682,18 @@ class IntakeChatAdapterImpl:
         }
         data = self._chat_json(sys_prompt, json.dumps(payload, ensure_ascii=False), temperature=0.2)
         eval_obj = IntakeEvaluation.model_validate(data)
+        if eval_obj.has_actionable_issue:
+            citizen_text = " ".join(
+                str(msg.get("text") or msg.get("content") or "")
+                for msg in conversation_history
+                if msg.get("role") == "citizen"
+            )
+            merged_issues = merge_llm_and_deterministic_issues(
+                [item.model_dump() for item in eval_obj.issues],
+                citizen_text=citizen_text,
+                synthesized_fallback=eval_obj.synthesized_issue,
+            )
+            eval_obj.issues = [IntakeIssueItem.model_validate(item) for item in merged_issues]
         if eval_obj.assistant_reply_hi and not re.search(r"[\u0900-\u097F]", eval_obj.assistant_reply_hi):
             eval_obj.assistant_reply_hi = self._ensure_devanagari_hi(eval_obj.assistant_reply_hi)
         if eval_obj.chat_title_hi and not re.search(r"[\u0900-\u097F]", eval_obj.chat_title_hi):

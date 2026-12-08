@@ -147,6 +147,24 @@ const AgentDispatchResultSchema = z
   })
   .passthrough();
 
+const AgentDispatchOutcomeSchema = z
+  .object({
+    master_case_id: z.string().nullish(),
+    case_action: z.string().nullish(),
+    is_p0_emergency: z.boolean().nullish().default(false),
+    escalation_level: z.number().nullish().default(0),
+    unique_reporter_count: z.number().int().nonnegative().nullish().default(1),
+    priority_score: z.number().nullish(),
+    triage_output: AgentTriageOutputSchema.nullish(),
+    routing_decision: AgentRoutingDecisionSchema.nullish(),
+    dispatch_result: AgentDispatchResultSchema.nullish(),
+    issue_title: z.string().nullish(),
+    issue_description: z.string().nullish(),
+  })
+  .passthrough();
+
+type AgentDispatchOutcome = z.infer<typeof AgentDispatchOutcomeSchema>;
+
 const AgentThreadResponseSchema = z
   .object({
     thread_id: z.string(),
@@ -161,6 +179,7 @@ const AgentThreadResponseSchema = z
     triage_output: AgentTriageOutputSchema.nullish(),
     routing_decision: AgentRoutingDecisionSchema.nullish(),
     dispatch_result: AgentDispatchResultSchema.nullish(),
+    dispatches: z.array(AgentDispatchOutcomeSchema).nullish().default([]),
     intake_evaluation: z
       .object({
         chat_title_en: z.string().nullish(),
@@ -204,6 +223,7 @@ function deriveIssueChatTitle(
   res: AgentThreadResponse,
   locale: string,
   primaryDept?: Dept,
+  allDepts?: Dept[],
 ): { title: string; title_i18n: Record<string, string> } | null {
   const pendI18n = res.pending_interrupt?.chat_title_i18n;
   const evalObj = res.intake_evaluation;
@@ -221,6 +241,18 @@ function deriveIssueChatTitle(
     return {
       title: locale === "hi" ? cleanHi : cleanEn,
       title_i18n: { en: cleanEn, hi: cleanHi },
+    };
+  }
+
+  const uniqueDepts = (allDepts ?? []).filter(
+    (d, idx, arr) => arr.findIndex((x) => x.label === d.label) === idx,
+  );
+  if (uniqueDepts.length > 1) {
+    const enMulti = truncateCleanTitle(uniqueDepts.map((d) => d.label_i18n?.en ?? d.label).join(" & "));
+    const hiMulti = truncateCleanTitle(uniqueDepts.map((d) => d.label_i18n?.hi ?? d.label).join(" और "));
+    return {
+      title: locale === "hi" ? hiMulti : enMulti,
+      title_i18n: { en: enMulti, hi: hiMulti },
     };
   }
 
@@ -410,24 +442,229 @@ function buildBilingualTicketSummary(params: {
     hiBase = `आपकी शिकायत दर्ज कर ली गई है (आईडी ${params.trackingId}) और ${deptHi} को भेज दी गई है। अनुमानित समाधान समय: ${params.slaHours} घंटे।`;
   }
 
-  const warn = typeof params.emergencyWarning === "string" ? params.emergencyWarning.trim() : "";
-  const hasWarningFlag = params.emergencyWarning === true || warn.length > 0;
-  if (params.isP0 || hasWarningFlag) {
-    const enWarn =
-      warn && !hasDevanagari(warn)
-        ? warn
-        : "Urgent safety risk detected: if someone is in immediate danger, please call 112 right away.";
-    const hiWarn =
-      warn && hasDevanagari(warn)
-        ? warn
-        : "आपातकालीन सुरक्षा जोखिम: यदि तत्काल खतरा है, तो कृपया तुरंत 112 पर कॉल करें।";
-    enBase = `${enBase} ${enWarn}`;
-    hiBase = `${hiBase} ${hiWarn}`;
+  const emergencySuffix = formatEmergencyWarning(params.isP0, params.emergencyWarning);
+  if (emergencySuffix) {
+    enBase = `${enBase} ${emergencySuffix.en}`;
+    hiBase = `${hiBase} ${emergencySuffix.hi}`;
   }
 
   return {
     text: enBase,
     text_i18n: { en: enBase, hi: hiBase },
+  };
+}
+
+function formatEmergencyWarning(
+  isP0: boolean,
+  emergencyWarning?: boolean | string | null,
+): { en: string; hi: string } | null {
+  const warn = typeof emergencyWarning === "string" ? emergencyWarning.trim() : "";
+  const hasWarningFlag = emergencyWarning === true || warn.length > 0;
+  if (!isP0 && !hasWarningFlag) {
+    return null;
+  }
+  const enWarn =
+    warn && !hasDevanagari(warn)
+      ? warn
+      : "Urgent safety risk detected: if someone is in immediate danger, please call 112 right away.";
+  const hiWarn =
+    warn && hasDevanagari(warn)
+      ? warn
+      : "आपातकालीन सुरक्षा जोखिम: यदि तत्काल खतरा है, तो कृपया तुरंत 112 पर कॉल करें।";
+  return { en: enWarn, hi: hiWarn };
+}
+
+function buildBilingualMultiTicketSummary(
+  items: Array<{
+    trackingId: string;
+    primaryDept: Dept;
+    slaHours: number;
+    folded: boolean;
+    reopened: boolean;
+    isP0: boolean;
+    emergencyWarning?: boolean | string | null;
+  }>,
+): { text: string; text_i18n: { en: string; hi: string } } {
+  const enLines = items.map((item) => {
+    const deptEn = item.primaryDept.label_i18n?.en ?? item.primaryDept.label;
+    const tag = item.folded ? "linked to nearby case" : item.reopened ? "re-opened & escalated" : "registered";
+    return `• ${item.trackingId}: ${deptEn} (${tag}, ETA ${item.slaHours}h)`;
+  });
+  const hiLines = items.map((item) => {
+    const deptHi = item.primaryDept.label_i18n?.hi ?? item.primaryDept.label;
+    const tag = item.folded ? "समान मामले से जोड़ा गया" : item.reopened ? "पुनः खोला गया" : "दर्ज";
+    return `• ${item.trackingId}: ${deptHi} (${tag}, अनुमानित समय ${item.slaHours} घंटे)`;
+  });
+
+  let enBase = `Multiple distinct issues noted. ${items.length} separate complaint tickets have been registered and routed:\n${enLines.join("\n")}`;
+  let hiBase = `आपकी सभी अलग-अलग समस्याओं के लिए ${items.length} अलग शिकायत टिकट दर्ज कर संबंधित विभागों को भेज दिए गए हैं:\n${hiLines.join("\n")}`;
+
+  const p0Item = items.find((item) => item.isP0 || item.emergencyWarning);
+  if (p0Item) {
+    const emergencySuffix = formatEmergencyWarning(p0Item.isP0, p0Item.emergencyWarning);
+    if (emergencySuffix) {
+      enBase = `${enBase}\n${emergencySuffix.en}`;
+      hiBase = `${hiBase}\n${emergencySuffix.hi}`;
+    }
+  }
+
+  return {
+    text: enBase,
+    text_i18n: { en: enBase, hi: hiBase },
+  };
+}
+
+interface BuiltTicketOutcome {
+  trackingId: string;
+  masterCaseId?: string;
+  primaryDept: Dept;
+  slaHours: number;
+  rawCitizenMsg?: string;
+  emergencyWarning?: boolean | string | null;
+  isP0: boolean;
+  folded: boolean;
+  reopened: boolean;
+  triageConf: number;
+  clearJur: boolean;
+  ticketDetail: TicketDetail;
+  receiptPart: Extract<MessagePart, { kind: "ticket_receipt" }>;
+  statusUpdatePart?: Extract<MessagePart, { kind: "status_update" }>;
+}
+
+function buildTicketOutcomeArtifacts(params: {
+  outcome: AgentDispatchOutcome;
+  rawStatus: string;
+  threadId: string;
+  nowIso: string;
+  conversationId: string;
+  cartridgeId: string;
+  fallbackTitle?: string;
+}): BuiltTicketOutcome {
+  const { outcome, rawStatus, threadId, nowIso, conversationId, cartridgeId, fallbackTitle } = params;
+  const masterCaseId =
+    outcome.master_case_id ??
+    outcome.routing_decision?.master_case_id ??
+    outcome.dispatch_result?.master_case_id ??
+    undefined;
+  const trackingId = masterCaseId ?? outcome.dispatch_result?.ticket_id ?? threadId;
+
+  const deptName =
+    outcome.routing_decision?.department ??
+    outcome.triage_output?.department ??
+    "General Grievance Desk";
+  const primaryDept = toDept(deptName);
+  const serviceName = outcome.routing_decision?.service ?? outcome.triage_output?.service ?? undefined;
+  const secondaryDepartments: Dept[] =
+    serviceName &&
+    formatDisplayLabel(serviceName).toLowerCase() !== primaryDept.label.toLowerCase()
+      ? [toDept(serviceName)]
+      : [];
+
+  const slaHours = outcome.routing_decision?.sla_hours ?? outcome.triage_output?.sla_hours ?? 48;
+  const eta: Eta = { value: slaHours, unit: "hours" };
+  const totalReporters =
+    outcome.unique_reporter_count ?? outcome.dispatch_result?.unique_reporter_count ?? 1;
+  const corroborating = totalReporters > 1 ? totalReporters - 1 : undefined;
+  const actionUpper = (outcome.case_action ?? "").toUpperCase();
+  const folded = actionUpper.includes("FOLD") || actionUpper.includes("MERGE");
+  const reopened = actionUpper.includes("REOPEN");
+  const escalationLevel =
+    outcome.escalation_level ??
+    outcome.routing_decision?.escalation_level ??
+    outcome.dispatch_result?.escalation_level ??
+    0;
+  const isP0 = Boolean(
+    outcome.is_p0_emergency ||
+      outcome.routing_decision?.is_p0_emergency ||
+      outcome.dispatch_result?.is_p0_emergency,
+  );
+  const normalizedStatus = normalizeTicketStatus({
+    rawStatus,
+    escalationLevel,
+    isP0,
+    reopened,
+  });
+  const escalation = buildEscalationLadder(escalationLevel, slaHours);
+
+  const ticketDetail: TicketDetail = {
+    trackingId,
+    ...(masterCaseId ? { masterIncidentId: masterCaseId } : {}),
+    status: normalizedStatus,
+    createdAt: nowIso,
+    primaryDepartment: primaryDept,
+    secondaryDepartments,
+    eta,
+    ...(corroborating ? { corroboratingCitizens: corroborating } : {}),
+    ...(reopened || escalationLevel >= 2 ? { reopened: true } : {}),
+    cartridgeId,
+    escalation,
+    timeline: [
+      {
+        at: nowIso,
+        status: normalizedStatus,
+        note: outcome.dispatch_result?.queue_name
+          ? `Assigned queue: ${outcome.dispatch_result.queue_name}`
+          : undefined,
+      },
+    ],
+    conversationId,
+    summary:
+      outcome.triage_output?.issue_summary ??
+      outcome.issue_description ??
+      outcome.issue_title ??
+      fallbackTitle,
+  };
+
+  const receiptPart: Extract<MessagePart, { kind: "ticket_receipt" }> = {
+    kind: "ticket_receipt",
+    trackingId,
+    ...(masterCaseId ? { masterIncidentId: masterCaseId } : {}),
+    primaryDepartment: primaryDept,
+    secondaryDepartments,
+    eta,
+    status: normalizedStatus,
+    ...(corroborating ? { corroboratingCitizens: corroborating } : {}),
+    ...(folded ? { folded: true } : {}),
+    audioUrl: buildMockAudioDataUrl("receipt"),
+  };
+
+  const statusUpdatePart: Extract<MessagePart, { kind: "status_update" }> | undefined =
+    reopened || escalationLevel >= 2 || isP0
+      ? {
+          kind: "status_update",
+          trackingId,
+          from: reopened ? "closed" : "routed",
+          to: normalizedStatus,
+          note: "Escalated for priority supervisory review.",
+          note_i18n: {
+            en: isP0
+              ? "Priority emergency escalation active."
+              : "Escalated for supervisory officer review.",
+            hi: isP0
+              ? "आपातकालीन उच्च प्राथमिकता लागू की गई है।"
+              : "वरिष्ठ अधिकारी समीक्षा के लिए मामला एस्केलेट किया गया है।",
+          },
+          escalated: true,
+          escalation,
+          audioUrl: buildMockAudioDataUrl("status"),
+        }
+      : undefined;
+
+  return {
+    trackingId,
+    masterCaseId,
+    primaryDept,
+    slaHours,
+    rawCitizenMsg: outcome.dispatch_result?.citizen_message ?? undefined,
+    emergencyWarning: outcome.dispatch_result?.emergency_112_warning,
+    isP0,
+    folded,
+    reopened,
+    triageConf: outcome.triage_output?.confidence ?? 1.0,
+    clearJur: outcome.triage_output?.jurisdiction_clear ?? true,
+    ticketDetail,
+    receiptPart,
+    statusUpdatePart,
   };
 }
 
@@ -1370,89 +1607,56 @@ export class AgentBackendClient implements BackendClient {
       steps: doneSteps,
     });
 
-    const masterCaseId =
-      res.master_case_id ??
-      res.routing_decision?.master_case_id ??
-      res.dispatch_result?.master_case_id ??
-      undefined;
-    const trackingId = masterCaseId ?? res.dispatch_result?.ticket_id ?? res.thread_id;
+    const rawOutcomes: AgentDispatchOutcome[] =
+      res.dispatches && res.dispatches.length > 0
+        ? res.dispatches
+        : [
+            {
+              master_case_id: res.master_case_id,
+              case_action: res.case_action,
+              is_p0_emergency: res.is_p0_emergency,
+              escalation_level: res.escalation_level,
+              unique_reporter_count: res.unique_reporter_count,
+              priority_score: res.priority_score,
+              triage_output: res.triage_output,
+              routing_decision: res.routing_decision,
+              dispatch_result: res.dispatch_result,
+            },
+          ];
 
-    const deptName =
-      res.routing_decision?.department ??
-      res.triage_output?.department ??
-      "General Grievance Desk";
-    const primaryDept = toDept(deptName);
-    const serviceName = res.routing_decision?.service ?? res.triage_output?.service ?? undefined;
-    const secondaryDepartments: Dept[] =
-      serviceName &&
-      formatDisplayLabel(serviceName).toLowerCase() !== primaryDept.label.toLowerCase()
-        ? [toDept(serviceName)]
-        : [];
+    const cartridgeId = convRecord?.summary.cartridge_id ?? "up-jansunwai-1076";
+    const builtOutcomes: BuiltTicketOutcome[] = [];
+    const seenTrackingIds = new Set<string>();
+    for (const outcome of rawOutcomes) {
+      const built = buildTicketOutcomeArtifacts({
+        outcome,
+        rawStatus: res.status,
+        threadId: res.thread_id,
+        nowIso,
+        conversationId,
+        cartridgeId,
+        fallbackTitle: convRecord?.summary.title,
+      });
+      if (seenTrackingIds.has(built.trackingId)) continue;
+      seenTrackingIds.add(built.trackingId);
+      builtOutcomes.push(built);
+      store.tickets.set(built.trackingId, { ownerUserId: userId, detail: built.ticketDetail });
+    }
 
-    const slaHours = res.routing_decision?.sla_hours ?? res.triage_output?.sla_hours ?? 48;
-    const eta: Eta = { value: slaHours, unit: "hours" };
-    const totalReporters =
-      res.unique_reporter_count ?? res.dispatch_result?.unique_reporter_count ?? 1;
-    const corroborating = totalReporters > 1 ? totalReporters - 1 : undefined;
-    const actionUpper = (res.case_action ?? "").toUpperCase();
-    const folded = actionUpper.includes("FOLD") || actionUpper.includes("MERGE");
-    const reopened = actionUpper.includes("REOPEN");
-    const escalationLevel =
-      res.escalation_level ??
-      res.routing_decision?.escalation_level ??
-      res.dispatch_result?.escalation_level ??
-      0;
-    const isP0 = Boolean(
-      res.is_p0_emergency ||
-        res.routing_decision?.is_p0_emergency ||
-        res.dispatch_result?.is_p0_emergency,
-    );
-    const normalizedStatus = normalizeTicketStatus({
-      rawStatus: res.status,
-      escalationLevel,
-      isP0,
-      reopened,
-    });
-    const escalation = buildEscalationLadder(escalationLevel, slaHours);
-
-    const ticketDetail: TicketDetail = {
-      trackingId,
-      ...(masterCaseId ? { masterIncidentId: masterCaseId } : {}),
-      status: normalizedStatus,
-      createdAt: nowIso,
-      primaryDepartment: primaryDept,
-      secondaryDepartments,
-      eta,
-      ...(corroborating ? { corroboratingCitizens: corroborating } : {}),
-      ...(reopened || escalationLevel >= 2 ? { reopened: true } : {}),
-      cartridgeId: convRecord?.summary.cartridge_id ?? "up-jansunwai-1076",
-      escalation,
-      timeline: [
-        {
-          at: nowIso,
-          status: normalizedStatus,
-          note:
-            res.dispatch_result?.queue_name
-              ? `Assigned queue: ${res.dispatch_result.queue_name}`
-              : undefined,
-        },
-      ],
-      conversationId,
-      summary: res.triage_output?.issue_summary ?? convRecord?.summary.title,
-    };
-
-    store.tickets.set(trackingId, { ownerUserId: userId, detail: ticketDetail });
-
-    const textPayload = buildBilingualTicketSummary({
-      trackingId,
-      dept: primaryDept,
-      slaHours,
-      rawCitizenMsg: res.dispatch_result?.citizen_message ?? undefined,
-      emergencyWarning: res.dispatch_result?.emergency_112_warning,
-      isP0,
-      folded,
-      reopened,
-    });
+    const firstBuilt = builtOutcomes[0];
+    const textPayload =
+      builtOutcomes.length === 1 && firstBuilt
+        ? buildBilingualTicketSummary({
+            trackingId: firstBuilt.trackingId,
+            dept: firstBuilt.primaryDept,
+            slaHours: firstBuilt.slaHours,
+            rawCitizenMsg: firstBuilt.rawCitizenMsg,
+            emergencyWarning: firstBuilt.emergencyWarning,
+            isP0: firstBuilt.isP0,
+            folded: firstBuilt.folded,
+            reopened: firstBuilt.reopened,
+          })
+        : buildBilingualMultiTicketSummary(builtOutcomes);
 
     const parts: MessagePart[] = [
       {
@@ -1462,46 +1666,23 @@ export class AgentBackendClient implements BackendClient {
         lang: locale,
         audioUrl: buildMockAudioDataUrl("receipt"),
       },
-      {
-        kind: "ticket_receipt",
-        trackingId,
-        ...(masterCaseId ? { masterIncidentId: masterCaseId } : {}),
-        primaryDepartment: primaryDept,
-        secondaryDepartments,
-        eta,
-        status: normalizedStatus,
-        ...(corroborating ? { corroboratingCitizens: corroborating } : {}),
-        ...(folded ? { folded: true } : {}),
-        audioUrl: buildMockAudioDataUrl("receipt"),
-      },
+      ...builtOutcomes.map((item) => item.receiptPart),
+      ...builtOutcomes.flatMap((item) => (item.statusUpdatePart ? [item.statusUpdatePart] : [])),
     ];
 
-    if (reopened || escalationLevel >= 2 || isP0) {
-      parts.push({
-        kind: "status_update",
-        trackingId,
-        from: reopened ? "closed" : "routed",
-        to: normalizedStatus,
-        note: "Escalated for priority supervisory review.",
-        note_i18n: {
-          en: isP0
-            ? "Priority emergency escalation active."
-            : "Escalated for supervisory officer review.",
-          hi: isP0
-            ? "आपातकालीन उच्च प्राथमिकता लागू की गई है।"
-            : "वरिष्ठ अधिकारी समीक्षा के लिए मामला एस्केलेट किया गया है।",
-        },
-        escalated: true,
-        escalation,
-        audioUrl: buildMockAudioDataUrl("status"),
-      });
-    }
-
-    if (convRecord) {
+    if (convRecord && firstBuilt) {
       convRecord.summary.pending_interrupt_id = undefined;
       convRecord.summary.updated_at = nowIso;
-      convRecord.summary.last_message_preview = `${trackingId} · ${primaryDept.label}`;
-      const derivedTitle = deriveIssueChatTitle(res, locale, primaryDept);
+      convRecord.summary.last_message_preview =
+        builtOutcomes.length === 1
+          ? `${firstBuilt.trackingId} · ${firstBuilt.primaryDept.label}`
+          : `${builtOutcomes.map((b) => b.trackingId).join(", ")} · ${builtOutcomes.map((b) => b.primaryDept.label).filter((v, i, a) => a.indexOf(v) === i).join(" & ")}`;
+      const derivedTitle = deriveIssueChatTitle(
+        res,
+        locale,
+        firstBuilt.primaryDept,
+        builtOutcomes.map((b) => b.primaryDept),
+      );
       if (derivedTitle) {
         convRecord.summary.title = derivedTitle.title;
         convRecord.summary.title_i18n = derivedTitle.title_i18n;
@@ -1525,12 +1706,13 @@ export class AgentBackendClient implements BackendClient {
       message: agentMsg,
     });
 
-    const triageConf = res.triage_output?.confidence ?? 1.0;
-    const clearJur = res.triage_output?.jurisdiction_clear ?? true;
-    if (masterCaseId && (triageConf < 0.85 || !clearJur)) {
-      setTimeout(() => {
-        void this.triggerDelayedAgentAudit(masterCaseId);
-      }, 3000);
+    for (const item of builtOutcomes) {
+      if (item.masterCaseId && (item.triageConf < 0.85 || !item.clearJur)) {
+        const auditCaseId = item.masterCaseId;
+        setTimeout(() => {
+          void this.triggerDelayedAgentAudit(auditCaseId);
+        }, 3000);
+      }
     }
   }
 

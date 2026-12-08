@@ -112,14 +112,18 @@ export function ChatShell({
       : null;
 
   const completedOutcome = React.useMemo(() => {
-    let trackingId: string | undefined;
+    const trackingIds: string[] = [];
+    const seen = new Set<string>();
     let hasTerminalPart = false;
     for (const msg of messages) {
       if (msg.role !== "agent") continue;
       for (const part of msg.parts) {
         if (isMessagePartKind(part, "ticket_receipt")) {
           hasTerminalPart = true;
-          trackingId = part.trackingId;
+          if (!seen.has(part.trackingId)) {
+            seen.add(part.trackingId);
+            trackingIds.push(part.trackingId);
+          }
         } else if (
           isMessagePartKind(part, "review_pending") ||
           isMessagePartKind(part, "redirect")
@@ -130,7 +134,8 @@ export function ChatShell({
     }
     return {
       isCompleted: hasTerminalPart && !latestClarifier,
-      trackingId,
+      trackingId: trackingIds[0],
+      trackingIds,
     };
   }, [messages, latestClarifier]);
 
@@ -430,20 +435,38 @@ export function ChatShell({
               <div className="flex items-start gap-2.5 text-sm text-ink">
                 <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success" aria-hidden="true" />
                 <p>
-                  {completedOutcome.trackingId
-                    ? t("chat.conversationCompletedWithId", { id: completedOutcome.trackingId })
-                    : t("chat.conversationCompletedGeneric")}
+                  {completedOutcome.trackingIds.length > 1
+                    ? t("chat.conversationCompletedMultiple", {
+                        count: completedOutcome.trackingIds.length,
+                        ids: completedOutcome.trackingIds.join(", "),
+                      })
+                    : completedOutcome.trackingId
+                      ? t("chat.conversationCompletedWithId", {
+                          id: completedOutcome.trackingId,
+                        })
+                      : t("chat.conversationCompletedGeneric")}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {completedOutcome.trackingId ? (
-                  <Button asChild size="sm" variant="outline">
-                    <Link href={`/complaints/${encodeURIComponent(completedOutcome.trackingId)}`}>
-                      <FileText className="h-4 w-4" aria-hidden="true" />
-                      <span>{t("chat.viewTicketStatus")}</span>
-                    </Link>
-                  </Button>
-                ) : null}
+                {completedOutcome.trackingIds.length > 1
+                  ? completedOutcome.trackingIds.map((id) => (
+                      <Button key={id} asChild size="sm" variant="outline">
+                        <Link href={`/complaints/${encodeURIComponent(id)}`}>
+                          <FileText className="h-4 w-4" aria-hidden="true" />
+                          <span>{t("chat.viewTicketById", { id })}</span>
+                        </Link>
+                      </Button>
+                    ))
+                  : completedOutcome.trackingId
+                    ? (
+                        <Button asChild size="sm" variant="outline">
+                          <Link href={`/complaints/${encodeURIComponent(completedOutcome.trackingId)}`}>
+                            <FileText className="h-4 w-4" aria-hidden="true" />
+                            <span>{t("chat.viewTicketStatus")}</span>
+                          </Link>
+                        </Button>
+                      )
+                    : null}
                 <Button
                   size="sm"
                   variant="primary"

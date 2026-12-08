@@ -129,9 +129,12 @@ export function MessageList({
           ? resolveLocalizedText(clarifier.question_i18n, locale) || clarifier.question
           : clarifier.question;
       }
-      const receipt = m.parts.find((p) => isMessagePartKind(p, "ticket_receipt"));
-      if (receipt && isMessagePartKind(receipt, "ticket_receipt")) {
-        return `${t("cards.trackingId")}: ${receipt.trackingId}`;
+      const receipts = m.parts.filter((p) => isMessagePartKind(p, "ticket_receipt"));
+      if (receipts.length > 0) {
+        return `${t("cards.trackingId")}: ${receipts
+          .map((r) => (isMessagePartKind(r, "ticket_receipt") ? r.trackingId : ""))
+          .filter(Boolean)
+          .join(", ")}`;
       }
     }
     return "";

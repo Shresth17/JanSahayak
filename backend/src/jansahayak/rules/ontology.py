@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any
 
 
@@ -33,6 +34,13 @@ DEPARTMENT_ONTOLOGY: dict[str, dict[str, ServicePolicy]] = {
             queue_name="QUEUE_ELEC_STREETLIGHT",
             default_sla_hours=48,
             radar_radius_m=150.0,
+        ),
+        "power_outage": ServicePolicy(
+            department="Electricity & Streetlighting",
+            service="power_outage",
+            queue_name="QUEUE_ELEC_POWER",
+            default_sla_hours=12,
+            radar_radius_m=400.0,
         ),
         "high_voltage_hazard": ServicePolicy(
             department="Electricity & Streetlighting",
@@ -169,7 +177,32 @@ _CIVIC_SIGNAL_PATTERNS: list[dict[str, Any]] = [
         "hazard_category": None,
     },
     {
-        "keywords": ("water pipe", "pipeline", "water leak", "burst pipe", "no water", "contaminated water"),
+        "keywords": (
+            "electricity",
+            "power cut",
+            "power outage",
+            "no power",
+            "power supply",
+            "blackout",
+            "bijli",
+            "voltage fluctuation",
+        ),
+        "service": "power_outage",
+        "hazard_score": 0.45,
+        "hazard_category": None,
+    },
+    {
+        "keywords": (
+            "water pipe",
+            "pipeline",
+            "water leak",
+            "burst pipe",
+            "no water",
+            "contaminated water",
+            "water supply",
+            "drinking water",
+            "tap water",
+        ),
         "service": "water_pipeline_leak",
         "hazard_score": 0.45,
         "hazard_category": None,
@@ -195,6 +228,14 @@ _CIVIC_SIGNAL_PATTERNS: list[dict[str, Any]] = [
 ]
 
 
+def get_department_for_service(service: str) -> str:
+    """Resolve canonical municipal department name for a service key."""
+    for dept, services in DEPARTMENT_ONTOLOGY.items():
+        if service in services:
+            return dept
+    return "General Municipal Grievance"
+
+
 def detect_civic_signal(text: str) -> dict[str, Any] | None:
     """Detect deterministic civic service & P0 safety signals from normalized text/transcripts."""
     lowered = text.lower()
@@ -202,6 +243,145 @@ def detect_civic_signal(text: str) -> dict[str, Any] | None:
         if any(kw in lowered for kw in pattern["keywords"]):
             return pattern
     return None
+
+
+def detect_all_civic_signals(text: str) -> list[dict[str, Any]]:
+    """Detect all distinct department-level civic issues present in a text blob, preserving mention order (with P0 first)."""
+    lowered = text.lower()
+    matches_by_dept: dict[str, tuple[int, dict[str, Any]]] = {}
+    for pattern in _CIVIC_SIGNAL_PATTERNS:
+        positions = [lowered.find(kw) for kw in pattern["keywords"] if kw in lowered]
+        if not positions:
+            continue
+        first_pos = min(positions)
+        dept = get_department_for_service(str(pattern["service"]))
+        existing = matches_by_dept.get(dept)
+        if existing is None:
+            matches_by_dept[dept] = (first_pos, pattern)
+        elif float(pattern.get("hazard_score") or 0.0) > float(existing[1].get("hazard_score") or 0.0):
+            matches_by_dept[dept] = (min(first_pos, existing[0]), pattern)
+
+    ordered = sorted(
+        matches_by_dept.values(),
+        key=lambda item: (
+            0 if float(item[1].get("hazard_score") or 0.0) >= 0.85 else 1,
+            item[0],
+        ),
+    )
+    return [item[1] for item in ordered]
+
+
+def _extract_clause_for_signal(text: str, keywords: tuple[str, ...]) -> str:
+    """Extract clauses specifically describing a matched signal from a multi-issue message."""
+    clauses = [
+        c.strip(" .,\t\n")
+        for c in re.split(r"\s*(?:\band\b|\balso\b|[.;\n]+|\baur\b|\bऔर\b|\btatha\b)\s*", text, flags=re.IGNORECASE)
+        if c and c.strip(" .,\t\n")
+    ]
+    matched_clauses = [c for c in clauses if any(kw in c.lower() for kw in keywords)]
+    if matched_clauses:
+        return "; ".join(dict.fromkeys(matched_clauses))
+    return text.strip()
+
+
+def extract_deterministic_issue_items(text: str) -> list[dict[str, Any]]:
+    """Convert all detected civic signals in text into normalized multi-issue items."""
+    signals = detect_all_civic_signals(text)
+    if not signals:
+        return []
+    items: list[dict[str, Any]] = []
+    for sig in signals:
+        service = str(sig["service"])
+        dept = get_department_for_service(service)
+        clause = _extract_clause_for_signal(text, tuple(sig["keywords"]))
+        title = service.replace("_", " ").title()
+        items.append(
+            {
+                "title": title,
+                "description": clause or text.strip(),
+                "department_hint": dept,
+                "service_hint": service,
+                "hazard_score": float(sig.get("hazard_score") or 0.0),
+            }
+        )
+    return items
+
+
+def merge_llm_and_deterministic_issues(
+    llm_issues: list[dict[str, Any]],
+    citizen_text: str,
+    synthesized_fallback: str = "",
+) -> list[dict[str, Any]]:
+    """Keep LLM-split issues and backfill missing distinct department issues caught deterministically."""
+    normalized: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for raw in llm_issues:
+        title = str(raw.get("title") or "").strip()
+        desc = str(raw.get("description") or "").strip()
+        if not title and not desc:
+            continue
+        dept = str(raw.get("department_hint") or "").strip()
+        svc = str(raw.get("service_hint") or "").strip()
+        if svc and (not dept or dept not in DEPARTMENT_ONTOLOGY):
+            resolved = get_department_for_service(svc)
+            if resolved != "General Municipal Grievance":
+                dept = resolved
+        if not dept:
+            sig = detect_civic_signal(f"{title} {desc}")
+            if sig:
+                svc = svc or str(sig["service"])
+                dept = get_department_for_service(str(sig["service"]))
+        key = (dept or title.lower(), svc or title.lower())
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        normalized.append(
+            {
+                "title": title or desc[:60],
+                "description": desc or title,
+                "department_hint": dept or None,
+                "service_hint": svc or None,
+                "hazard_score": float(raw.get("hazard_score") or 0.0),
+            }
+        )
+
+    probe_text = f"{citizen_text}\n{synthesized_fallback}".strip()
+    deterministic = extract_deterministic_issue_items(probe_text)
+    if len(normalized) <= 1 and len(deterministic) >= 2:
+        represented_depts = {str(item.get("department_hint") or "") for item in normalized if item.get("department_hint")}
+        if not normalized:
+            return deterministic
+        for det in deterministic:
+            det_dept = str(det.get("department_hint") or "")
+            det_svc = str(det.get("service_hint") or "")
+            if det_dept and det_dept not in represented_depts:
+                normalized.append(det)
+                represented_depts.add(det_dept)
+            elif det_dept in represented_depts and (det_dept, det_svc) not in seen_keys:
+                # Avoid splitting high_voltage_hazard vs power_outage redundantly for the same dept unless clearly distinct non-hazard
+                if len(llm_issues) >= 2:
+                    continue
+        if len(normalized) >= 2 and len(llm_issues) <= 1:
+            # If the single LLM item combined two departments into one broad description, refine its description to its own issue clause
+            first_dept = str(normalized[0].get("department_hint") or "")
+            matching_det = next((d for d in deterministic if d.get("department_hint") == first_dept), None)
+            if matching_det and len(normalized[0]["description"]) > len(matching_det["description"]) + 15:
+                matching_desc = str(matching_det["description"])
+                other_depts_kw = [
+                    kw
+                    for d in deterministic
+                    if d.get("department_hint") != first_dept
+                    for p in _CIVIC_SIGNAL_PATTERNS
+                    if p["service"] == d.get("service_hint")
+                    for kw in p["keywords"]
+                ]
+                lowered_first = normalized[0]["description"].lower()
+                if any(kw in lowered_first for kw in other_depts_kw):
+                    normalized[0]["description"] = matching_desc
+                    normalized[0]["title"] = matching_det["title"]
+                    normalized[0]["service_hint"] = matching_det["service_hint"]
+
+    return normalized
 
 
 def ontology_prompt_reference() -> list[dict[str, Any]]:
