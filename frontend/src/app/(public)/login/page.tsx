@@ -7,7 +7,7 @@ import { useTranslations } from "next-intl";
 import { ensureDefaultAuthProvidersRegistered } from "@/core/auth/providers";
 import { resolveAuthProviderForMethod } from "@/core/auth/registry";
 import { sanitizeNextPath } from "@/core/auth/safeRedirect";
-import { AuthForm } from "@/features/auth";
+import { AuthForm, GuidedLoginWizard } from "@/features/auth";
 import { usePortalConfig } from "@/shared/hooks/usePortalConfig";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
 import { resolveLocalizedText } from "@/shared/i18n/registry";
@@ -24,8 +24,12 @@ function LoginContent(): React.ReactElement {
   const t = useTranslations();
   const locale = usePortalPreferences((s) => s.locale);
   const { data: config, error: configError } = usePortalConfig();
+  const [guided, setGuided] = React.useState(true);
+  const [authenticated, setAuthenticated] = React.useState(false);
+  const [startPostAuth, setStartPostAuth] = React.useState(false);
 
   const safeNext = sanitizeNextPath(searchParams.get("next"));
+  const landingPath = safeNext.split(/[?#]/)[0] === "/onboarding" ? "/" : safeNext;
   const method = config?.auth.method ?? "phone_last4";
   const provider = React.useMemo(() => resolveAuthProviderForMethod(method), [method]);
   const portalName = config
@@ -56,33 +60,55 @@ function LoginContent(): React.ReactElement {
 
       <Card className="overflow-hidden rounded-3xl shadow-lg shadow-primary/5">
         <div className="h-1.5 bg-primary" />
-        <CardHeader className="space-y-2 p-6 sm:p-8">
-          <h1 className="text-2xl font-bold tracking-tight text-ink">{t("auth.common.welcomeHeading")}</h1>
-          <p className="flex items-center gap-1.5 text-xs text-ink-secondary">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
-            <span>{t("auth.common.trustLine")}</span>
-          </p>
-        </CardHeader>
-        <CardContent className="px-6 pb-6 sm:px-8 sm:pb-8">
+        {!guided && (
+          <CardHeader className="space-y-2 p-6 sm:p-8">
+            <h1 className="text-2xl font-bold tracking-tight text-ink">
+              {t("auth.common.welcomeHeading")}
+            </h1>
+            <p className="flex items-center gap-1.5 text-xs text-ink-secondary">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+              <span>{t("auth.common.trustLine")}</span>
+            </p>
+          </CardHeader>
+        )}
+        <CardContent className={guided ? "p-6 sm:p-8" : "px-6 pb-6 sm:px-8 sm:pb-8"}>
           {configError ? (
             <Alert tone="danger" className="mb-4">
               {t("errors.demoModeBlocked")}
             </Alert>
           ) : null}
 
-          <AuthForm
-            provider={provider}
-            consentVersion={config?.auth.consentVersion ?? "dpdp-v1.0"}
-            onSuccess={(result) => {
-              if (result.isNewUser && config?.features.onboardingProfile !== false) {
-                const nextQuery =
-                  safeNext && safeNext !== "/" ? `?next=${encodeURIComponent(safeNext)}` : "";
-                router.replace(`/onboarding${nextQuery}`);
-                return;
-              }
-              router.replace(safeNext);
-            }}
-          />
+          {guided ? (
+            <GuidedLoginWizard
+              config={config}
+              startPostAuth={startPostAuth}
+              onAuthenticated={() => setAuthenticated(true)}
+              onComplete={() => router.replace(landingPath)}
+            />
+          ) : (
+            <AuthForm
+              provider={provider}
+              consentVersion={config?.auth.consentVersion ?? "dpdp-v1.0"}
+              onSuccess={(result) => {
+                if (result.isNewUser && config?.features.onboardingProfile !== false) {
+                  setStartPostAuth(true);
+                  setAuthenticated(true);
+                  setGuided(true);
+                  return;
+                }
+                router.replace(landingPath);
+              }}
+            />
+          )}
+          {!authenticated && (
+            <button
+              type="button"
+              className="mt-3 min-h-12 text-sm text-primary underline"
+              onClick={() => setGuided((current) => !current)}
+            >
+              {t(guided ? "auth.wizard.switchToStandard" : "auth.wizard.switchToGuided")}
+            </button>
+          )}
         </CardContent>
       </Card>
     </main>
