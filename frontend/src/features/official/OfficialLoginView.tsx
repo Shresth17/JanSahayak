@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { useRouter } from "next/navigation";
 import { Building2, Eye, EyeOff, Gavel, Loader2, ShieldCheck } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { z } from "zod";
@@ -19,6 +18,8 @@ import { Badge } from "@/shared/ui/Badge";
 import { Button } from "@/shared/ui/Button";
 import { Card, CardContent, CardHeader } from "@/shared/ui/Card";
 import { Input } from "@/shared/ui/Input";
+import Link from "next/link";
+import { PortalBrand } from "@/shared/ui/PortalBrand";
 import { LanguageSwitcher } from "@/shared/ui/LanguageSwitcher";
 
 const OfficialLoginResponseSchema = z.object({
@@ -32,7 +33,6 @@ export function OfficialLoginView({
 }: {
   initialPortal?: string;
 } = {}): React.ReactElement {
-  const router = useRouter();
   const t = useTranslations();
   const locale = usePortalPreferences((s) => s.locale);
   const { data: config } = usePortalConfig();
@@ -65,7 +65,8 @@ export function OfficialLoginView({
         },
       });
       const portalDef = findPortalBySlugOrDepartment(dept);
-      router.replace(portalDef ? portalDef.href : "/official");
+      // Re-evaluate the protected route with the newly issued officer cookie.
+      window.location.replace(portalDef?.href ?? "/official");
     } catch (err) {
       if (err instanceof AppError) {
         setErrorMsg(err.status === 429 ? t("errors.rateLimited") : t("official.invalidCredentials"));
@@ -108,68 +109,22 @@ export function OfficialLoginView({
   };
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-2xl flex-col justify-center px-4 py-10">
-      <div className="mb-7 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary font-bold text-primary-foreground">
-            JS
-          </div>
-          <div>
-            <p className="text-base font-bold leading-tight text-ink">{t("official.title")}</p>
-            <p className="text-xs text-ink-secondary">{t("official.loginSubtitle")}</p>
-          </div>
-        </div>
+    <main className="mx-auto flex min-h-dvh w-full max-w-xl flex-col justify-center px-4 py-10">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+        <PortalBrand title={t("official.title")} />
         <LanguageSwitcher supportedCodes={config?.supportedLanguages} />
       </div>
 
-      {config?.auth.demoBanner ? (
-        <div className="mb-4 space-y-3 rounded-2xl border border-primary/25 bg-surface p-4 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-ink">{t("official.quickPortalLaunchTitle")}</span>
-            <Badge variant="warning">{t("official.demoHint")}</Badge>
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {GOVERNMENT_PORTALS.map((portal) => {
-              const isDm = portal.role === "DM";
-              return (
-                <button
-                  key={portal.id}
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => handleQuickPortalEnter(portal)}
-                  className={
-                    isDm
-                      ? "flex items-center justify-between gap-2 rounded-xl border border-danger/40 bg-danger/5 px-3 py-2 text-start text-xs transition-colors hover:bg-danger/10 cursor-pointer"
-                      : "flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-canvas px-3 py-2 text-start text-xs transition-colors hover:bg-surface-muted cursor-pointer"
-                  }
-                >
-                  <span className="flex items-center gap-2 font-semibold text-ink">
-                    {isDm ? (
-                      <Gavel className="h-4 w-4 shrink-0 text-danger" aria-hidden="true" />
-                    ) : (
-                      <Building2 className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-                    )}
-                    <span>{locale === "hi" ? portal.title_i18n.hi : portal.title_i18n.en}</span>
-                  </span>
-                  <span className="font-mono text-[10px] text-ink-muted">{portal.operatorId}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      ) : null}
-
       <Card className="overflow-hidden rounded-3xl shadow-lg shadow-primary/5">
-        <div className="h-1.5 bg-primary" />
-        <CardHeader className="space-y-2 p-6 sm:p-8">
-          <h1 className="text-2xl font-bold tracking-tight text-ink">{t("official.loginTitle")}</h1>
-          <p className="flex items-center gap-1.5 text-xs text-ink-secondary">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+        <CardHeader className="civic-panel space-y-2 p-5 sm:p-6">
+          <h1 className="text-2xl font-bold tracking-tight">{t("official.loginTitle")}</h1>
+          <p className="flex items-center gap-1.5 text-sm">
+            <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{t("official.loginSubtitle")}</span>
           </p>
         </CardHeader>
 
-        <CardContent className="px-6 pb-6 sm:px-8 sm:pb-8">
+        <CardContent className="p-5 sm:p-6">
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
             {errorMsg ? <Alert tone="danger">{errorMsg}</Alert> : null}
 
@@ -251,6 +206,42 @@ export function OfficialLoginView({
           </form>
         </CardContent>
       </Card>
+      {config?.auth.demoBanner ? (
+        <details className="mt-4 rounded-xl border border-border-subtle bg-surface px-4">
+          <summary className="cursor-pointer py-3 text-sm font-semibold text-primary">{t("official.quickPortalLaunchTitle")}</summary>
+          <Badge variant="warning">{t("official.demoHint")}</Badge>
+          <div className="my-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {GOVERNMENT_PORTALS.map((portal) => {
+              const isDm = portal.role === "DM";
+              return (
+                <button
+                  key={portal.id}
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => handleQuickPortalEnter(portal)}
+                  className={
+                    isDm
+                      ? "flex min-h-11 items-center justify-between gap-2 rounded-xl border border-danger/40 bg-danger/5 px-3 py-2 text-start text-xs transition-colors hover:bg-danger/10 cursor-pointer"
+                      : "flex min-h-11 items-center justify-between gap-2 rounded-xl border border-border-subtle bg-canvas px-3 py-2 text-start text-xs transition-colors hover:bg-surface-muted cursor-pointer"
+                  }
+                >
+                  <span className="flex items-center gap-2 font-semibold text-ink">
+                    {isDm ? (
+                      <Gavel className="h-4 w-4 shrink-0 text-danger" aria-hidden="true" />
+                    ) : (
+                      <Building2 className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                    )}
+                    <span>{locale === "hi" ? portal.title_i18n.hi : portal.title_i18n.en}</span>
+                  </span>
+                  <span className="font-mono text-[10px] text-ink-muted">{portal.operatorId}</span>
+                </button>
+              );
+            })}
+          </div>
+        </details>
+      ) : null}
+
+      <Link href="/" className="mt-2 inline-flex min-h-11 items-center self-start text-sm font-semibold text-primary underline underline-offset-4">{t("official.backToCitizen")}</Link>
     </main>
   );
 }

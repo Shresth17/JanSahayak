@@ -1,17 +1,17 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #f4f7f5;
+  --bg-canvas: #f3f5f7;
   --bg-surface: #ffffff;
-  --bg-surface-muted: #edf3f0;
+  --bg-surface-muted: #eaf1f5;
   --bg-surface-elevated: #ffffff;
-  --text-primary: #0f172a;
+  --text-primary: #142e43;
   --text-secondary: #475569;
   --text-muted: #64748b;
-  --border-subtle: #dce7e1;
+  --border-subtle: #d3dfe6;
   --border-strong: #94a3b8;
-  --primary: #116b56;
-  --primary-hover: #0c5141;
+  --primary: #075579;
+  --primary-hover: #073c57;
   --primary-foreground: #ffffff;
   --accent: #b45309;
   --accent-soft: #fef3c7;
@@ -24,7 +24,10 @@
   --danger-soft: #fee2e2;
   --info: #0369a1;
   --info-soft: #e0f2fe;
-  --ring: #116b56;
+  --ring: #08719e;
+  --masthead: #103950;
+  --masthead-ink: #fff;
+  --masthead-trim: #e4ab55;
   --radius-sm: 0.5rem;
   --radius-md: 0.75rem;
   --radius-lg: 1rem;
@@ -60,6 +63,9 @@
 }
 
 [data-contrast="high"] {
+  --masthead: var(--bg-surface);
+  --masthead-ink: var(--text-primary);
+  --masthead-trim: var(--border-strong);
   --bg-canvas: #ffffff;
   --bg-surface: #ffffff;
   --bg-surface-muted: #f1f5f9;
@@ -150,6 +156,27 @@ body {
 .touch-target {
   min-height: 48px;
   min-width: 48px;
+}
+
+/* An architectural arch at the edge keeps the text area clear in both scripts. */
+.civic-panel {
+  color: var(--masthead-ink);
+  background-color: var(--masthead);
+  background-image: repeating-radial-gradient(ellipse at 110% 120%, transparent 0 22px, rgb(255 255 255 / 0.075) 23px 24px, transparent 25px 44px);
+  background-repeat: no-repeat;
+  background-position: right bottom;
+  background-size: min(50%, 25rem) 100%;
+  border-block-start: 3px solid var(--masthead-trim);
+}
+
+[data-contrast="high"] .civic-panel {
+  background-image: none;
+  outline: 1px solid var(--border-strong);
+}
+
+:lang(hi) :is(h1, h2, h3) {
+  line-height: 1.45;
+  letter-spacing: normal;
 }
 
 @media (prefers-reduced-motion: reduce) {

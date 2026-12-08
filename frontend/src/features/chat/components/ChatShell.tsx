@@ -355,7 +355,7 @@ export function ChatShell({
   };
 
   return (
-    <div className="flex h-[calc(100dvh-8.5rem)] min-h-112 gap-4 lg:gap-5">
+    <div className="flex min-h-0 flex-1 gap-4">
       <ConversationDrawer
         conversations={conversations}
         activeId={activeConversationId}
@@ -368,7 +368,7 @@ export function ChatShell({
 
       <section
         aria-label={t("nav.chat")}
-        className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-3xl border border-border-subtle bg-surface shadow-sm"
+        className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-subtle bg-surface shadow-sm"
       >
         <div className="flex min-h-16 flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2 sm:px-6">
           <div className="flex min-w-0 items-center gap-2">
@@ -618,7 +618,7 @@ export function ChatShell({
               />
             }
             trailingControls={
-              <div className="flex items-end gap-2">
+              <div className="flex min-w-0 flex-wrap items-end gap-2">
                 <LocationTriggerButton
                   locating={locatingGeo}
                   hasLocation={Boolean(deviceGeo)}

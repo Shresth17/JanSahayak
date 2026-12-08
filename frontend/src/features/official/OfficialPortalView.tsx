@@ -321,6 +321,7 @@ export function OfficialPortalView({
   const { data: config } = usePortalConfig();
 
   const [activeTab, setActiveTab] = React.useState<"cases" | "hitl" | "dm_audit">("cases");
+  const [showMetrics, setShowMetrics] = React.useState(false);
   const [selectedDept, setSelectedDept] = React.useState<string>("all");
   const [selectedStatus, setSelectedStatus] = React.useState<string>(
     portalSlug === "dm" ? "ESCALATED_DM" : "all",
@@ -646,6 +647,14 @@ export function OfficialPortalView({
       : activePortalDef.subtitle_i18n.en
     : t("official.subtitle");
 
+  const metrics = [
+    { label: t("official.kpiTotal"), value: dashboard?.total_master_cases },
+    { label: t("official.kpiActive"), value: dashboard?.active_master_cases },
+    { label: t("official.kpiUnderReview"), value: data ? underReviewCount : undefined },
+    { label: t("official.kpiEscalated"), value: dashboard ? dashboard.reopened_l2_cases + dashboard.p0_incidents : undefined },
+    { label: t("official.kpiHitl"), value: data ? hitlQueue.length : undefined },
+  ];
+
   const handleOpenCase = (item: OfficialCase) => {
     setSelectedCaseId(item.case_id);
     setBanner(null);
@@ -660,12 +669,10 @@ export function OfficialPortalView({
             <span
               className={cn(
                 "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-sm font-bold",
-                isDmSession
-                  ? "bg-danger text-white"
-                  : "bg-primary text-primary-foreground",
+                "bg-primary text-primary-foreground",
               )}
             >
-              {isDmSession ? "DM" : "JS"}
+              {isDmSession ? <Gavel className="size-5" aria-hidden="true" /> : <Building2 className="size-5" aria-hidden="true" />}
             </span>
             <div>
               <h1 className="text-base font-bold text-ink sm:text-lg">{portalTitle}</h1>
@@ -743,7 +750,7 @@ export function OfficialPortalView({
         ) : null}
       </header>
 
-      <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 p-4 sm:p-6">
+      <main className="mx-auto w-full max-w-7xl flex-1 space-y-3 p-3 sm:space-y-5 sm:p-6">
         {banner ? (
           <Alert tone={banner.tone} className="flex items-center justify-between gap-2">
             <span>{banner.text}</span>
@@ -757,12 +764,14 @@ export function OfficialPortalView({
           </Alert>
         ) : null}
 
-        <div className="flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-border-subtle bg-surface px-5 py-5 sm:px-6">
+        <div className="civic-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-3 sm:px-7 sm:py-5">
           <div className="max-w-2xl">
-            <p className="text-xs font-bold uppercase tracking-wider text-primary">{t("official.workspaceEyebrow")}</p>
-            <h2 className="mt-1 text-2xl font-bold tracking-tight text-ink">{t("official.workspaceTitle")}</h2>
-            <p className="mt-1 text-sm text-ink-secondary">{t("official.workspaceHelp")}</p>
+            <h2 className="text-2xl font-bold sm:text-3xl">{t("official.workspaceTitle")}</h2>
+            <p className="mt-2 hidden text-base sm:block">{t("official.workspaceHelp")}</p>
           </div>
+          <button type="button" aria-expanded={showMetrics} aria-controls="case-metrics" onClick={() => setShowMetrics((shown) => !shown)} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-current px-3 text-sm font-semibold sm:hidden">
+            {t(showMetrics ? "official.hideCounts" : "official.showCounts")}
+          </button>
         </div>
 
         {overviewQuery.isError ? (
@@ -772,52 +781,19 @@ export function OfficialPortalView({
           </Alert>
         ) : null}
 
-        <section
-          aria-label={t("official.workspaceTitle")}
-          className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
-        >
-          <Card className="border-t-4 border-t-primary">
-            <CardContent className="p-4">
-              <p className="text-xs font-medium text-ink-muted">{t("official.kpiTotal")}</p>
-              <p className="mt-1 text-2xl font-bold text-ink">
-                {dashboard?.total_master_cases ?? "—"}
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="border-t-4 border-t-primary">
-            <CardContent className="p-4">
-              <p className="text-xs font-medium text-ink-muted">{t("official.kpiActive")}</p>
-              <p className="mt-1 text-2xl font-bold text-primary">
-                {dashboard?.active_master_cases ?? "—"}
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="border-t-4 border-t-warning">
-            <CardContent className="p-4">
-              <p className="text-xs font-medium text-ink-muted">{t("official.kpiUnderReview")}</p>
-              <p className="mt-1 text-2xl font-bold text-warning">{data ? underReviewCount : "—"}</p>
-            </CardContent>
-          </Card>
-          <Card className="border-t-4 border-t-danger">
-            <CardContent className="p-4">
-              <p className="text-xs font-medium text-ink-muted">{t("official.kpiEscalated")}</p>
-              <p className="mt-1 text-2xl font-bold text-danger">
-                {dashboard ? dashboard.reopened_l2_cases + dashboard.p0_incidents : "—"}
-              </p>
-            </CardContent>
-          </Card>
-          <Card className="border-t-4 border-t-info">
-            <CardContent className="p-4">
-              <p className="text-xs font-medium text-ink-muted">{t("official.kpiHitl")}</p>
-              <p className="mt-1 text-2xl font-bold text-info">{data ? hitlQueue.length : "—"}</p>
-            </CardContent>
-          </Card>
-        </section>
+        <dl id="case-metrics" aria-label={t("official.workspaceTitle")} className={cn("grid-cols-2 gap-px overflow-hidden rounded-xl border border-border-subtle bg-border-subtle sm:grid sm:grid-cols-5", showMetrics ? "grid" : "hidden")}>
+          {metrics.map(({ label, value }, index) => (
+            <div key={label} className={cn("bg-surface px-4 py-3", index === 0 && "col-span-2 sm:col-span-1")}>
+              <dt className="text-sm font-medium text-ink-secondary">{label}</dt>
+              <dd className="mt-1 text-2xl font-bold tabular-nums text-ink">{value ?? "—"}</dd>
+            </div>
+          ))}
+        </dl>
 
         <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-border-subtle bg-surface p-2" role="group" aria-label={t("official.workspaceTitle")}>
           <Button
             size="sm"
-            variant={activeTab === "cases" ? "primary" : "outline"}
+            variant={activeTab === "cases" ? "primary" : "ghost"}
             aria-pressed={activeTab === "cases"}
             onClick={() => setActiveTab("cases")}
           >
@@ -828,7 +804,7 @@ export function OfficialPortalView({
           </Button>
           <Button
             size="sm"
-            variant={activeTab === "hitl" ? "primary" : "outline"}
+            variant={activeTab === "hitl" ? "primary" : "ghost"}
             aria-pressed={activeTab === "hitl"}
             onClick={() => setActiveTab("hitl")}
           >
@@ -839,7 +815,7 @@ export function OfficialPortalView({
           </Button>
           <Button
             size="sm"
-            variant={activeTab === "dm_audit" ? "danger" : "outline"}
+            variant={activeTab === "dm_audit" ? "primary" : "ghost"}
             aria-pressed={activeTab === "dm_audit"}
             onClick={() => setActiveTab("dm_audit")}
           >
@@ -866,35 +842,20 @@ export function OfficialPortalView({
                   </div>
                 </div>
               </div>
-              {!isScopedDesk ? (
-                <div className="flex flex-wrap gap-2" role="group" aria-label={t("official.departmentLabel")}>
-                  <Button
-                    size="sm"
-                    variant={selectedDept === "all" ? "primary" : "outline"}
-                    aria-pressed={selectedDept === "all"}
-                    onClick={() => setSelectedDept("all")}
-                  >
-                    {t("official.allDepartments")}
-                  </Button>
-                  {departments.map(([deptName, count]) => (
-                    <Button
-                      key={deptName}
-                      size="sm"
-                      variant={selectedDept === deptName ? "primary" : "outline"}
-                      aria-pressed={selectedDept === deptName}
-                      onClick={() => setSelectedDept(deptName)}
-                    >
-                      <span>{deptName}</span>
-                      <span className="rounded-full bg-black/10 px-1.5 py-0.5 text-xs">{count}</span>
-                    </Button>
-                  ))}
-                </div>
-              ) : null}
-
-              <div className="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-4">
-                <div className="min-w-48 flex-1 sm:flex-none">
+              <div className="grid gap-3 border-t border-border-subtle pt-3 sm:grid-cols-3">
+                {!isScopedDesk && (
+                  <div>
+                    <label htmlFor="official-desk-filter" className="mb-1.5 block text-sm font-semibold text-ink-secondary">{t("official.departmentLabel")}</label>
+                    <select id="official-desk-filter" value={selectedDept} onChange={(e) => setSelectedDept(e.target.value)} className="min-h-11 w-full rounded-xl border border-border-subtle bg-canvas px-3 text-sm text-ink">
+                      <option value="all">{t("official.allDepartments")}</option>
+                      {selectedDept !== "all" && !departments.some(([name]) => name === selectedDept) && <option value={selectedDept}>{selectedDept}</option>}
+                      {departments.map(([name, count]) => <option key={name} value={name}>{name} ({count})</option>)}
+                    </select>
+                  </div>
+                )}
+                <div className="min-w-0">
                   <label htmlFor="official-status-filter" className="mb-1.5 block text-xs font-semibold text-ink-secondary">{t("official.statusFilterLabel")}</label>
-                  <select id="official-status-filter" value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)} className="min-h-10 w-full rounded-xl border border-border-subtle bg-canvas px-3 text-sm text-ink">
+                  <select id="official-status-filter" value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)} className="min-h-11 w-full rounded-xl border border-border-subtle bg-canvas px-3 text-sm text-ink">
                     <option value="all">{t("official.allStatuses")}</option>
                     <option value="ESCALATED_DM">{t("official.dmEscalatedFilter")}</option>
                     <option value="REOPENED_L2">{t("complaints.statusLabels.reopened_escalated")}</option>
@@ -915,7 +876,7 @@ export function OfficialPortalView({
                     id="official-aging-preview"
                     value={simulateDays}
                     onChange={(e) => setSimulateDays(Number(e.target.value))}
-                    className="min-h-10 rounded-xl border border-border-subtle bg-canvas px-3 text-sm text-ink"
+                    className="min-h-11 rounded-xl border border-border-subtle bg-canvas px-3 text-sm text-ink"
                   >
                     <option value={0}>{t("official.agingToday")}</option>
                     <option value={7}>+7d</option>
@@ -930,7 +891,7 @@ export function OfficialPortalView({
               <p className="py-10 text-center text-sm text-ink-secondary">{t("app.loading")}</p>
             ) : overviewQuery.isError && !data ? null : (
               <div className="grid items-start gap-5 lg:grid-cols-12">
-                <div className="space-y-3 lg:col-span-7">
+                <div className="min-w-0 space-y-3 lg:col-span-6">
                   {visibleCases.length === 0 ? (
                     <Card>
                       <CardContent className="py-10 text-center text-sm text-ink-secondary">
@@ -954,6 +915,7 @@ export function OfficialPortalView({
                           )}
                         >
                           <CardContent className="space-y-3 p-4">
+                            <h3 className="break-words text-base font-bold leading-relaxed text-ink">{item.issue_summary || formatServiceName(item.service)}</h3>
                             <div className="flex flex-wrap items-start justify-between gap-2">
                               <div className="flex flex-wrap items-center gap-2">
                                 {item.rank ? (
@@ -961,11 +923,11 @@ export function OfficialPortalView({
                                     #{item.rank}
                                   </span>
                                 ) : null}
-                                <span className="font-mono text-base font-bold text-ink">
+                                <span className="break-all font-mono text-sm font-medium text-ink-secondary">
                                   {item.case_id}
                                 </span>
                                 <Badge variant={urgencyBadgeVariant(item.urgency)}>
-                                  {String(item.urgency ?? "P2")} · {item.urgency_score ?? 45}/100
+                                  {t("official.urgencyScore")} · {item.urgency ?? "—"} · {item.urgency_score != null ? `${item.urgency_score}/100` : "—"}
                                 </Badge>
                                 <Badge variant={getPortalStatusBadgeVariant(portalStatus)}>
                                   {formatPortalStatusLabel(portalStatus, t)}
@@ -978,12 +940,6 @@ export function OfficialPortalView({
                                     <Badge variant={cvMeta.variant}>{t(cvMeta.labelKey)}</Badge>
                                   ) : null;
                                 })()}
-                                <Badge variant={item.daily_urgency_escalation ? "warning" : "default"}>
-                                  +{(item.daily_urgency_increment ?? 1).toFixed(0)}/d{" "}
-                                  {item.daily_urgency_escalation
-                                    ? t("official.agingEscalating")
-                                    : t("official.agingAntiStarvation")}
-                                </Badge>
                               </div>
 
                               <Button
@@ -998,10 +954,6 @@ export function OfficialPortalView({
                                 </span>
                               </Button>
                             </div>
-
-                            <p className="text-sm font-medium text-ink">
-                              {item.issue_summary || formatServiceName(item.service)}
-                            </p>
 
                             <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
                               <Badge variant="primary">
@@ -1069,12 +1021,12 @@ export function OfficialPortalView({
                   )}
                 </div>
 
-                <div ref={caseDetailRef} className="scroll-mt-4 lg:col-span-5">
+                <div ref={caseDetailRef} className="min-w-0 scroll-mt-4 lg:col-span-6">
                   {selectedCase ? (
-                    <Card className="sticky top-20">
-                      <CardHeader className="space-y-2 border-b border-border-subtle">
+                    <Card className="border-primary/35">
+                      <CardHeader className="space-y-2 border-b border-border-subtle bg-surface-muted/60">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <h2 className="font-mono text-xl font-bold text-ink">
+                          <h2 className="break-all font-mono text-lg font-bold text-ink">
                             {selectedCase.case_id}
                           </h2>
                           <Badge
@@ -1112,6 +1064,23 @@ export function OfficialPortalView({
                         <p className="text-sm text-ink">
                           {selectedCase.issue_summary || formatServiceName(selectedCase.service)}
                         </p>
+                        <Button
+                          size="sm"
+                          className="self-start"
+                          variant="outline"
+                          disabled={
+                            (!isDmSession &&
+                              (selectedCase.status.toUpperCase() === "ESCALATED_DM" ||
+                                Boolean(selectedCase.metadata?.escalated_to_dm) ||
+                                Boolean(selectedCase.metadata?.dm_closed) ||
+                                Boolean(selectedCase.metadata?.reopen_locked))) ||
+                            agentAuditMutation.isPending
+                          }
+                          onClick={() => agentAuditMutation.mutate(selectedCase.case_id)}
+                        >
+                          <Sparkles className="h-4 w-4" aria-hidden="true" />
+                          <span>{t("official.followupAgentAuditBtn")}</span>
+                        </Button>
                       </CardHeader>
 
                       <CardContent className="space-y-4 pt-4">
@@ -1137,8 +1106,8 @@ export function OfficialPortalView({
                           <div>
                             <p className="text-ink-muted">{t("official.urgencyScore")}</p>
                             <p className="mt-0.5 font-semibold text-ink">
-                              {String(selectedCase.urgency ?? "P2")} ·{" "}
-                              {selectedCase.urgency_score ?? 50}/100{" "}
+                              {selectedCase.urgency ?? "—"} ·{" "}
+                              {selectedCase.urgency_score != null ? `${selectedCase.urgency_score}/100` : "—"}{" "}
                               <span className="text-[11px] font-normal text-ink-secondary">
                                 (+{(selectedCase.daily_urgency_increment ?? 1).toFixed(1)}/d{" "}
                                 {selectedCase.daily_urgency_escalation
@@ -1499,22 +1468,7 @@ export function OfficialPortalView({
                               <span>{t("official.followupSendBtn")}</span>
                             </Button>
 
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={
-                                (!isDmSession &&
-                                  (selectedCase.status.toUpperCase() === "ESCALATED_DM" ||
-                                    Boolean(selectedCase.metadata?.escalated_to_dm) ||
-                                    Boolean(selectedCase.metadata?.dm_closed) ||
-                                    Boolean(selectedCase.metadata?.reopen_locked))) ||
-                                agentAuditMutation.isPending
-                              }
-                              onClick={() => agentAuditMutation.mutate(selectedCase.case_id)}
-                            >
-                              <Sparkles className="h-4 w-4" aria-hidden="true" />
-                              <span>{t("official.followupAgentAuditBtn")}</span>
-                            </Button>
+
                           </div>
 
                           {selectedCase.followups && selectedCase.followups.length > 0 ? (

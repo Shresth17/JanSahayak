@@ -674,7 +674,7 @@ export function GuidedLoginWizard({
             </Link>
           </p>
         )}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 border-t border-border-subtle pt-4">
           {step.kind !== "phone" && step.kind !== "name" ? (
             <button
               type="button"
@@ -693,10 +693,10 @@ export function GuidedLoginWizard({
           <button
             type="submit"
             aria-label={t("next")}
-            className={`${primary} ms-auto grid min-w-14 place-items-center`}
+            className={`${primary} ms-auto inline-flex items-center justify-center gap-2`}
             disabled={!config || cooldown > 0}
           >
-            <ArrowRight aria-hidden="true" />
+            {t("next")} <ArrowRight size={20} aria-hidden="true" />
           </button>
         </div>
         {saveFailed ? (

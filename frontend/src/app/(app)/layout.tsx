@@ -23,6 +23,7 @@ import { Badge } from "@/shared/ui/Badge";
 import { memoryOutboxStore, PortalGuideButton, useAudioPlaybackStore, useChatStore } from "@/features/chat";
 import { Button } from "@/shared/ui/Button";
 import { LanguageSwitcher } from "@/shared/ui/LanguageSwitcher";
+import { PortalBrand } from "@/shared/ui/PortalBrand";
 import { OfficerPortalLink } from "@/shared/ui/OfficerPortalLink";
 import { cn } from "@/shared/utils/cn";
 
@@ -190,7 +191,7 @@ export default function ProtectedAppLayout({
   ];
 
   return (
-    <div className="flex min-h-dvh flex-col bg-canvas text-ink">
+    <div className={cn("flex min-h-dvh flex-col bg-canvas text-ink", onChatPage && "h-dvh")}>
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:start-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground"
@@ -209,44 +210,12 @@ export default function ProtectedAppLayout({
         </div>
       ) : null}
 
-      <header className="sticky top-0 z-30 border-b border-border-subtle bg-surface/95 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl justify-end px-3 sm:px-4">
-          <OfficerPortalLink />
-        </div>
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-3 sm:px-4">
-          <div className="flex min-w-0 flex-col items-start lg:flex-row lg:items-center lg:gap-2">
-            <Link href="/" className="flex max-w-full items-center gap-2 rounded-lg px-1 py-1">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-sm font-bold text-primary-foreground">
-                JS
-              </span>
-              <span className="truncate text-sm font-bold text-ink sm:text-base">{portalName}</span>
-            </Link>
-            <PortalGuideButton onChatPage={onChatPage} />
-          </div>
-
-          <nav aria-label="Primary" className="hidden items-center gap-1 md:flex">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className={cn(
-                    "inline-flex min-h-10 items-center gap-1.5 rounded-xl px-3 py-1.5 text-sm font-medium transition-colors",
-                    item.active
-                      ? "bg-primary/10 text-primary"
-                      : "text-ink-secondary hover:bg-surface-muted hover:text-ink",
-                  )}
-                >
-                  <Icon className="h-4 w-4" aria-hidden="true" />
-                  <span>{item.label}</span>
-                </Link>
-              );
-            })}
-          </nav>
-
-          <div className="flex items-center gap-2">
-            <div ref={notifContainerRef} className="relative">
+      <header className="relative z-30 shrink-0 border-b border-border-subtle bg-surface">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2 sm:px-4">
+          <Link href="/" className="me-auto rounded-lg"><PortalBrand title={portalName} /></Link>
+          <div className="order-3 flex w-full flex-wrap items-center justify-end gap-1 sm:order-none sm:w-auto sm:gap-2">
+            <div className="me-auto"><PortalGuideButton onChatPage={onChatPage} /></div>
+            <div ref={notifContainerRef} className="sm:relative">
               <button
                 type="button"
                 aria-label={t("nav.notifications")}
@@ -266,7 +235,7 @@ export default function ProtectedAppLayout({
                 <div
                   role="region"
                   aria-label={t("nav.notifications")}
-                  className="absolute end-0 top-12 z-50 w-80 max-w-[90vw] rounded-2xl border border-border-subtle bg-surface p-3 shadow-xl"
+                  className="absolute inset-x-3 top-full z-50 sm:inset-x-auto sm:end-0 sm:top-12 sm:w-80 rounded-2xl border border-border-subtle bg-surface p-3 shadow-xl"
                 >
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-ink">{t("nav.notifications")}</span>
@@ -349,29 +318,33 @@ export default function ProtectedAppLayout({
               <span className="hidden sm:inline">{t("nav.logout")}</span>
             </Button>
           </div>
+          <OfficerPortalLink />
         </div>
 
-        <nav
-          aria-label="Mobile navigation"
-          className="flex items-center justify-around border-t border-border-subtle px-2 py-1 md:hidden"
-        >
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={cn(
-                  "flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold",
-                  item.active ? "bg-surface-muted text-primary" : "text-ink-secondary",
-                )}
-              >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{item.label}</span>
-              </Link>
-            );
-          })}
-        </nav>
+        <div className="border-t border-border-subtle bg-surface-muted/60">
+          <nav
+            aria-label={t("nav.menu")}
+            className="mx-auto flex max-w-6xl items-stretch px-2 sm:gap-3 sm:px-4"
+          >
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  aria-current={item.active ? "page" : undefined}
+                  className={cn(
+                    "flex min-h-11 flex-1 items-center justify-center gap-1.5 border-b-2 px-2 py-1 text-sm font-semibold sm:flex-none sm:px-4",
+                    item.active ? "border-primary text-primary" : "border-transparent text-ink-secondary hover:bg-surface-muted",
+                  )}
+                >
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{item.label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
       </header>
 
       {latestUnread ? (
@@ -403,7 +376,7 @@ export default function ProtectedAppLayout({
         </div>
       ) : null}
 
-      <main id="main-content" className="mx-auto w-full max-w-6xl flex-1 px-3 py-4 sm:px-4">
+      <main id="main-content" className={cn("mx-auto w-full max-w-6xl flex-1 px-3 py-3 sm:px-4", onChatPage && "flex min-h-[28rem] flex-col")}>
         {children}
       </main>
     </div>

@@ -94,11 +94,12 @@ export function ComplaintDetailView({
       </div>
 
       <Card>
-        <CardHeader className="space-y-2">
+        <CardHeader className="mb-5 space-y-3 rounded-t-2xl border-b border-border-subtle bg-surface-muted/60">
+          {ticket.summary && <p className="break-words text-lg font-semibold text-ink">{ticket.summary}</p>}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-xs font-medium text-ink-muted">{t("chat.cards.trackingId")}</p>
-              <h1 className="font-mono text-2xl font-bold text-ink">{ticket.trackingId}</h1>
+              <h1 className="break-all font-mono text-xl font-bold text-ink">{ticket.trackingId}</h1>
             </div>
             <div className="flex flex-wrap gap-1.5">
               <Badge variant={getPortalStatusBadgeVariant(ticket.status)}>

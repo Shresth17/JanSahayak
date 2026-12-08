@@ -72,12 +72,12 @@ export function OnboardingView({
 
   return (
     <div className="mx-auto max-w-lg py-4">
-      <Card>
-        <CardHeader>
-          <h1 className="text-xl font-bold text-ink">{t("title")}</h1>
-          <p className="text-sm text-ink-secondary">{t("subtitle")}</p>
+      <Card className="overflow-hidden">
+        <CardHeader className="civic-panel">
+          <h1 className="text-2xl font-bold">{t("title")}</h1>
+          <p className="text-base leading-relaxed">{t("subtitle")}</p>
         </CardHeader>
-        <CardContent>
+        <CardContent className="p-5">
           <form onSubmit={handleSubmit} className="space-y-5">
             <OnboardingVoiceGuide />
             {errorText ? <Alert tone="danger">{errorText}</Alert> : null}

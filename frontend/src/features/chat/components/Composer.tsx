@@ -99,10 +99,10 @@ export function Composer({
       {statusBar}
       {attachmentBar}
 
-      <div className="flex flex-wrap items-end gap-2 sm:flex-nowrap">
+      <div className="flex flex-wrap items-end gap-2">
         {leadingControls}
 
-        <div className="order-first min-w-0 w-full sm:order-none sm:w-auto sm:flex-1">
+        <div className="order-first w-full min-w-0">
           <label htmlFor="chat-composer-input" className="sr-only">
             {t("composerPlaceholder")}
           </label>
@@ -122,7 +122,8 @@ export function Composer({
 
         <Button
           type="button"
-          size="icon"
+          size="md"
+          className="ms-auto"
           variant="primary"
           disabled={!canSend || isSending}
           onClick={onSubmit}
@@ -130,6 +131,7 @@ export function Composer({
           title={t("send")}
         >
           <Send className="h-5 w-5" aria-hidden="true" />
+          {t("send")}
         </Button>
       </div>
     </div>

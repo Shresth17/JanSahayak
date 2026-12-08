@@ -88,9 +88,9 @@ export function ProfileView({
 
   return (
     <div className="mx-auto max-w-2xl space-y-5 py-2">
-      <div className="space-y-1">
-        <h1 className="text-2xl font-bold text-ink">{t("profile.title")}</h1>
-        <p className="text-sm text-ink-secondary">{t("profile.subtitle")}</p>
+      <div className="civic-panel space-y-2 rounded-2xl p-5 sm:p-6">
+        <h1 className="text-2xl font-bold">{t("profile.title")}</h1>
+        <p className="text-base">{t("profile.subtitle")}</p>
       </div>
 
       {saveError ? <Alert tone="danger">{t(saveError)}</Alert> : null}

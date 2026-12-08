@@ -129,14 +129,14 @@ export function AudioRecorderControl({
   const showUploadFallback = failureReason !== null || !isSupported;
 
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
+    <div className="min-w-0 flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button
           type="button"
-          size="icon"
+          size="md"
           variant={isRecording ? "danger" : "outline"}
           disabled={disabled}
-          aria-label={isRecording ? t("stopRecording") : t("recordVoice")}
+          aria-label={isRecording ? t("stopRecording") : t("speak")}
           title={isRecording ? t("stopRecording") : t("recordVoice")}
           onClick={() => void handleToggleRecord()}
           className={isRecording ? "animate-pulse" : undefined}
@@ -146,6 +146,7 @@ export function AudioRecorderControl({
           ) : (
             <Mic className="h-5 w-5 text-primary" aria-hidden="true" />
           )}
+          {isRecording ? t("stopRecording") : t("speak")}
         </Button>
 
         {isRecording ? (

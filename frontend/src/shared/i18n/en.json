@@ -1,5 +1,7 @@
 {
   "app": {
+    "loginWelcome": "Tell us about your problem",
+    "loginHelp": "Sign in to speak or write about a problem and check what has happened to your complaint.",
     "brandFallback": "janSahayak",
     "tagline": "Citizen Assistance Portal",
     "demoBadge": "Demo access",
@@ -179,6 +181,7 @@
     "close": "Close guidance"
   },
   "chat": {
+    "speak": "Speak",
     "emergencyCall": "Call 112",
     "emergencyCallLabel": "Call emergency services on 112",
     "emergencyTitle": "Is someone in immediate danger?",
@@ -368,6 +371,9 @@
     "logoutEverywhere": "Log out everywhere"
   },
   "official": {
+    "showCounts": "Show case counts",
+    "hideCounts": "Hide case counts",
+    "backToCitizen": "Back to citizen portal",
     "viewReportSummaries": "View report summaries from {count} reporters",
     "reportSummariesTitle": "Reports linked to this case",
     "reportSummariesHelp": "{count} unique people reported this issue. Review each saved summary to check whether it belongs here.",

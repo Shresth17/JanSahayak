@@ -39,13 +39,13 @@ export function ComplaintsListView({ config }: { config: PortalConfig }): React.
   );
 
   return (
-    <div className="mx-auto max-w-3xl space-y-5 py-2">
-      <div className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-border-subtle bg-surface p-5 sm:p-6">
+    <div className="mx-auto max-w-4xl space-y-5 py-2">
+      <div className="civic-panel flex flex-wrap items-center justify-between gap-4 rounded-2xl p-5 sm:p-7">
         <div className="space-y-1">
-          <h1 className="text-2xl font-bold tracking-tight text-ink">{t("complaints.title")}</h1>
-          <p className="text-sm leading-6 text-ink-secondary">{t("complaints.subtitle")}</p>
+          <h1 className="text-2xl font-bold">{t("complaints.title")}</h1>
+          <p className="text-base leading-relaxed">{t("complaints.subtitle")}</p>
         </div>
-        <Button asChild variant="primary" size="sm"><Link href="/">{t("complaints.startChat")}</Link></Button>
+        <Button asChild variant="outline" size="md"><Link href="/">{t("complaints.startChat")}</Link></Button>
       </div>
 
       <div className="flex flex-wrap gap-2" role="group" aria-label={t("complaints.title")}>
@@ -88,10 +88,16 @@ export function ComplaintsListView({ config }: { config: PortalConfig }): React.
             return (
               <Card key={ticket.trackingId}>
                 <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="space-y-1.5">
+                  <div className="min-w-0 space-y-1.5">
+                      <h2 className="break-words text-base font-bold text-ink">
+                        {ticket.primaryDepartment.label_i18n
+                          ? resolveLocalizedText(ticket.primaryDepartment.label_i18n, locale) ||
+                            ticket.primaryDepartment.label
+                          : ticket.primaryDepartment.label}
+                      </h2>
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-base font-bold text-ink">
-                        {ticket.trackingId}
+                      <span className="break-all font-mono text-sm text-ink-secondary">
+                        {t("chat.cards.trackingId")} · {ticket.trackingId}
                       </span>
                       <Badge variant={getPortalStatusBadgeVariant(ticket.status)}>
                         {formatPortalStatusLabel(ticket.status, t)}
@@ -102,12 +108,7 @@ export function ComplaintsListView({ config }: { config: PortalConfig }): React.
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
-                      <Badge variant="primary">
-                        {ticket.primaryDepartment.label_i18n
-                          ? resolveLocalizedText(ticket.primaryDepartment.label_i18n, locale) ||
-                            ticket.primaryDepartment.label
-                          : ticket.primaryDepartment.label}
-                      </Badge>
+
                       {ticket.secondaryDepartments.map((d) => (
                         <Badge key={d.id} variant="default">
                           {d.label_i18n

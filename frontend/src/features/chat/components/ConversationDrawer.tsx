@@ -41,7 +41,7 @@ export function ConversationDrawer({
   const listContent = (
     <div className="flex h-full flex-col gap-4 p-4">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-bold text-ink">{t("chat.conversations")}</h2>
+        <h2 className="text-base font-bold text-ink">{t("chat.conversations")}</h2>
         <button
           type="button"
           onClick={onCloseMobile}
@@ -119,7 +119,7 @@ export function ConversationDrawer({
     <>
       <aside
         aria-label={t("chat.conversations")}
-        className="hidden w-72 shrink-0 rounded-3xl border border-border-subtle bg-surface shadow-sm lg:block"
+        className="hidden w-60 shrink-0 rounded-2xl border border-border-subtle bg-surface shadow-sm lg:block"
       >
         {listContent}
       </aside>

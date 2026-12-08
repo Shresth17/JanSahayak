@@ -16,6 +16,7 @@ import { Badge } from "@/shared/ui/Badge";
 import { Card, CardContent, CardHeader } from "@/shared/ui/Card";
 import { LanguageSwitcher } from "@/shared/ui/LanguageSwitcher";
 import { OfficerPortalLink } from "@/shared/ui/OfficerPortalLink";
+import { PortalBrand } from "@/shared/ui/PortalBrand";
 
 ensureDefaultAuthProvidersRegistered();
 
@@ -39,32 +40,30 @@ function LoginContent(): React.ReactElement {
 
   return (
     <div className="flex min-h-dvh flex-col">
-      <div className="flex justify-end px-3 pt-2 sm:px-6">
-        <OfficerPortalLink />
-      </div>
-      <main className="mx-auto flex w-full max-w-lg flex-1 flex-col justify-center px-4 pb-10 sm:px-8">
-        <div className="mb-8 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-primary-foreground font-bold">
-              JS
-            </div>
-            <div>
-              <p className="text-base font-bold text-ink leading-tight">{portalName}</p>
-              <p className="text-xs text-ink-secondary">{t("app.tagline")}</p>
-            </div>
+      <header className="border-b border-border-subtle bg-surface">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-6">
+          <PortalBrand title={portalName} />
+          <div className="ms-auto flex flex-wrap items-center justify-end gap-1 sm:gap-4">
+            <LanguageSwitcher supportedCodes={config?.supportedLanguages} />
+            <OfficerPortalLink />
           </div>
-          <LanguageSwitcher supportedCodes={config?.supportedLanguages} />
         </div>
+      </header>
+      <main className="mx-auto grid w-full max-w-5xl flex-1 content-center gap-4 px-4 py-5 sm:px-6 lg:grid-cols-[0.86fr_1.14fr] lg:gap-0 lg:py-12">
+        <section aria-label={t("app.tagline")} className="civic-panel flex flex-col justify-center gap-3 rounded-2xl px-5 py-5 sm:px-8 lg:rounded-e-none lg:p-10">
+          <p className="text-sm font-semibold">{t("app.tagline")}</p>
+          <h2 className="text-2xl font-bold leading-tight sm:text-3xl">{t("app.loginWelcome")}</h2>
+          <p className="max-w-sm text-base leading-relaxed">{t("app.loginHelp")}</p>
+        </section>
 
-        {config?.auth.demoBanner ? (
-          <div className="mb-3 flex items-center justify-between rounded-xl border border-warning/30 bg-warning-soft px-3.5 py-2 text-xs text-warning">
-            <span className="font-semibold">{t("app.demoBannerTitle")}</span>
-            <Badge variant="warning">{t("app.demoBadge")}</Badge>
-          </div>
-        ) : null}
+        <Card className="min-w-0 overflow-hidden rounded-2xl shadow-sm lg:rounded-s-none">
+          {config?.auth.demoBanner ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-warning/30 bg-warning-soft px-5 py-2 text-xs text-warning">
+              <span className="font-semibold">{t("app.demoBannerTitle")}</span>
+              <Badge variant="warning">{t("app.demoBadge")}</Badge>
+            </div>
+          ) : null}
 
-        <Card className="overflow-hidden rounded-3xl shadow-lg shadow-primary/5">
-          <div className="h-1.5 bg-primary" />
           {!guided && (
             <CardHeader className="space-y-2 p-6 sm:p-8">
               <h1 className="text-2xl font-bold tracking-tight text-ink">
