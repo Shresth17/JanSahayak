@@ -1,6 +1,8 @@
 import { NextRequest } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { POST as loginHandler } from "@/app/api/auth/login/route";
+import { POST as logoutHandler } from "@/app/api/auth/logout/route";
+import { GET as historyHandler } from "@/app/api/conversations/[id]/messages/route";
 import { GET as healthHandler } from "@/app/api/health/route";
 import { GET as getMeHandler, PATCH as patchMeHandler } from "@/app/api/me/route";
 import { ACCESS_COOKIE_NAME, REFRESH_COOKIE_NAME } from "@/core/session/cookies";
@@ -82,6 +84,10 @@ describe("BFF route handlers, HttpOnly cookies, CSRF, and production guard", () 
         cookie: `${ACCESS_COOKIE_NAME}=${atCookie!.value}; ${REFRESH_COOKIE_NAME}=${rtCookie!.value}`,
       },
     });
+    const missing = await historyHandler(meReq, { params: Promise.resolve({ id: "removed-thread" }) });
+    expect(missing.status).toBe(404);
+    expect(missing.cookies.get(REFRESH_COOKIE_NAME)?.value).toBeTruthy();
+    // A second request was sent with the same cookies before the 404 arrived.
     const meRes = await getMeHandler(meReq);
     expect(meRes.status).toBe(200);
     const rotatedAt = meRes.cookies.get(ACCESS_COOKIE_NAME);
@@ -89,6 +95,17 @@ describe("BFF route handlers, HttpOnly cookies, CSRF, and production guard", () 
     expect(rotatedAt?.value).toBeTruthy();
     expect(rotatedAt?.value).not.toBe(atCookie!.value);
     expect(rotatedRt?.value).not.toBe(rtCookie!.value);
+    expect(rotatedRt?.value).toBe(missing.cookies.get(REFRESH_COOKIE_NAME)?.value);
+
+    await logoutHandler(new NextRequest("http://localhost:3000/api/auth/logout", {
+      method: "POST",
+      headers: meReq.headers,
+    }));
+    expect((await getMeHandler(meReq)).status).toBe(401);
+    const afterLogout = new NextRequest("http://localhost:3000/api/me", {
+      headers: { cookie: `${ACCESS_COOKIE_NAME}=${rotatedAt!.value}; ${REFRESH_COOKIE_NAME}=${rotatedRt!.value}` },
+    });
+    expect((await getMeHandler(afterLogout)).status).toBe(401);
   });
 
   it("rejects cross-origin mutations with 403 CSRF_ORIGIN_MISMATCH", async () => {

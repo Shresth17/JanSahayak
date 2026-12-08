@@ -181,6 +181,7 @@
     "close": "Close guidance"
   },
   "chat": {
+    "historyLoadError": "Couldn’t load this conversation.",
     "speak": "Speak",
     "emergencyCall": "Call 112",
     "emergencyCallLabel": "Call emergency services on 112",

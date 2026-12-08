@@ -13,6 +13,7 @@ import {
   ConversationsListResponseSchema,
   ConversationSummarySchema,
   isMessagePartKind,
+  type ConversationsListResponse,
   type GeoPoint,
   type PortalConfig,
   type SendMessageMeta,
@@ -110,7 +111,23 @@ export function ChatShell({
   const markClarifierAnswered = useChatStore((s) => s.markClarifierAnswered);
   const mockScenario = useChatStore((s) => s.mockScenario);
 
-  const { hasOlder, isLoadingHistory, loadOlder } = useConversationStream(activeConversationId);
+  const { history, missing, hasOlder, isLoadingHistory, loadOlder } = useConversationStream(activeConversationId);
+  const cachedOfflineThread = !isOnline && conversations.some((c) => c.id === activeConversationId);
+  const awaitingThread = Boolean(
+    activeConversationId && !cachedOfflineThread && (!history.isFetchedAfterMount || !history.data),
+  );
+
+  React.useEffect(() => {
+    if (!missing || !activeConversationId) return;
+    for (const entry of memoryOutboxStore.list()) {
+      if (entry.conversationId === activeConversationId) memoryOutboxStore.remove(entry.clientMsgId);
+    }
+    queryClient.setQueryData<ConversationsListResponse>(["conversations"], (list) =>
+      list && { ...list, items: list.items.filter((item) => item.id !== activeConversationId) },
+    );
+    void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    if (initialConversationId) router.replace("/");
+  }, [missing, activeConversationId, initialConversationId, queryClient, router]);
 
   React.useEffect(() => () => {
     const playback = useAudioPlaybackStore.getState();
@@ -214,7 +231,7 @@ export function ChatShell({
     overrideScenario?: string;
     interruptOverride?: { messageId: string; interruptId: string; slot: string };
   }) => {
-    if (completedOutcome.isCompleted) return;
+    if (missing || awaitingThread || completedOutcome.isCompleted) return;
     const textToSend = (options?.overrideText ?? draftText).trim();
     if (hasEmergencyHint(textToSend)) setEmergencyWhileSending(true);
     const isQuickReply = Boolean(options?.interruptOverride);
@@ -353,6 +370,17 @@ export function ChatShell({
       return key;
     }
   };
+
+  if (missing || awaitingThread) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3">
+        <p role="status">{t(missing ? "errors.notFound" : history.isError ? "chat.historyLoadError" : "app.loading")}</p>
+        {history.isError && !missing && (
+          <Button onClick={() => void history.refetch()}>{t("app.retry")}</Button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-0 flex-1 gap-4">

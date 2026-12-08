@@ -21,3 +21,10 @@ export function sanitizeNextPath(rawNext: string | null | undefined): string {
     return "/";
   }
 }
+
+export function getPostLoginPath(next: string | null, isNewUser: boolean): string {
+  const safePath = sanitizeNextPath(next);
+  const pathname = safePath.split(/[?#]/, 1)[0];
+  if (pathname === "/onboarding" || (isNewUser && pathname?.startsWith("/c/"))) return "/";
+  return safePath;
+}

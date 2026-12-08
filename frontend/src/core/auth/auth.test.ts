@@ -6,7 +6,7 @@ import {
   resolveAuthProviderForMethod,
 } from "./registry";
 import { PhoneLastFourFormatSchema } from "./schemas";
-import { sanitizeNextPath } from "./safeRedirect";
+import { getPostLoginPath, sanitizeNextPath } from "./safeRedirect";
 import { ensureDefaultAuthProvidersRegistered } from "./providers";
 import { z } from "zod";
 
@@ -110,6 +110,14 @@ describe("AuthProviderRegistry & step engine", () => {
 });
 
 describe("sanitizeNextPath", () => {
+  it("only resumes a conversation link for a returning user", () => {
+    const thread = "/c/conv_previous?tab=messages#latest";
+    expect(getPostLoginPath(thread, true)).toBe("/");
+    expect(getPostLoginPath(thread, false)).toBe(thread);
+    expect(getPostLoginPath("/profile", true)).toBe("/profile");
+    expect(getPostLoginPath("/onboarding?next=/c/conv_previous", true)).toBe("/");
+    expect(getPostLoginPath("//elsewhere.example", false)).toBe("/");
+  });
   it("blocks external or protocol-relative redirects", () => {
     expect(sanitizeNextPath("https://evil.com")).toBe("/");
     expect(sanitizeNextPath("//evil.com")).toBe("/");

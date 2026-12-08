@@ -181,6 +181,7 @@
     "close": "जानकारी बंद करें"
   },
   "chat": {
+    "historyLoadError": "यह बातचीत लोड नहीं हो सकी।",
     "speak": "बोलें",
     "emergencyCall": "112 पर कॉल करें",
     "emergencyCallLabel": "आपातकालीन सेवा 112 पर कॉल करें",

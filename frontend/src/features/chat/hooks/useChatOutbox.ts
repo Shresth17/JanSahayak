@@ -106,6 +106,14 @@ export function useChatOutbox(onConflictError?: (key: string) => void) {
         }
 
         memoryOutboxStore.update(clientMsgId, { status: "failed", attempts: nextAttempt });
+        if (appErr?.status === 404) {
+          // A thread can disappear after it was opened. Recheck its history
+          // before offering another send to the same address.
+          void queryClient.invalidateQueries({
+            queryKey: ["conversation-messages", entry.conversationId],
+            exact: true,
+          });
+        }
         updateDelivery(entry.conversationId, clientMsgId, "failed", {
           errorMessageKey: appErr?.messageKey ?? "errors.network",
         });

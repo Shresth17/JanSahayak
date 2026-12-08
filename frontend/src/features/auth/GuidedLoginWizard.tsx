@@ -60,7 +60,7 @@ export function GuidedLoginWizard({
   startPostAuth = false,
 }: {
   config?: PortalConfig;
-  onComplete: () => void;
+  onComplete: (isNewUser: boolean) => void;
   onAuthenticated?: () => void;
   startPostAuth?: boolean;
 }): React.ReactElement {
@@ -281,7 +281,7 @@ export function GuidedLoginWizard({
     setNotice("");
     setStepId(next);
   };
-  const finishWithSpeech = (message: string) => {
+  const finishWithSpeech = (message: string, isNewUser: boolean) => {
     setFinishing(true);
     let finished = false;
     const finish = () => {
@@ -289,7 +289,7 @@ export function GuidedLoginWizard({
       finished = true;
       if (completionTimer.current) clearTimeout(completionTimer.current);
       completionTimer.current = null;
-      onComplete();
+      onComplete(isNewUser);
     };
     completionTimer.current = setTimeout(finish, 8000);
     speak(message, finish);
@@ -410,7 +410,7 @@ export function GuidedLoginWizard({
       const updated = await apiFetch("/api/me", MeResponseSchema, { method: "PATCH", body: patch });
       queryClient.setQueryData(["me"], updated);
       setVoiceLocale("hi");
-      finishWithSpeech(hindi.auth.wizard.promptSaved);
+      finishWithSpeech(hindi.auth.wizard.promptSaved, true);
     } catch {
       setError(t("saveError"));
       setSaveFailed(true);
@@ -476,7 +476,7 @@ export function GuidedLoginWizard({
         );
         onAuthenticated?.();
         if (!result.is_new_user || config?.features.onboardingProfile === false)
-          finishWithSpeech(hindi.auth.wizard.promptWelcomeBack);
+          finishWithSpeech(hindi.auth.wizard.promptWelcomeBack, result.is_new_user);
         else changeStep("name");
       } catch (err) {
         const appError = err instanceof AppError ? err : null;
@@ -700,7 +700,7 @@ export function GuidedLoginWizard({
           </button>
         </div>
         {saveFailed ? (
-          <button type="button" className={button} onClick={onComplete}>
+          <button type="button" className={button} onClick={() => onComplete(true)}>
             {t("continue")}
           </button>
         ) : null}
