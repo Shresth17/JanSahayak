@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ACCESS_COOKIE_NAME, REFRESH_COOKIE_NAME } from "@/core/session/cookies";
+import { takeRotatedTokensForLogout } from "@/core/session/bffFetch";
 import {
   checkDemoGuardResponse,
   extractBackendContext,
@@ -24,10 +25,12 @@ export async function POST(req: NextRequest) {
 
   try {
     const client = getBackendClient();
-    await client.logout(refreshToken, extractBackendContext(req), {
-      all,
-      accessToken,
-    });
+    const ctx = extractBackendContext(req);
+    const rotated = await takeRotatedTokensForLogout(refreshToken);
+    if (rotated) {
+      await client.logout(rotated.refresh_token, ctx, { all, accessToken: rotated.access_token });
+    }
+    await client.logout(refreshToken, ctx, { all, accessToken });
   } catch {
     // Always clear cookies even if upstream revocation errored
   }

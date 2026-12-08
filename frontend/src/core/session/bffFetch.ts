@@ -1,16 +1,23 @@
 import type { AuthTokenPair } from "@/core/api/backendClient";
 import { AppError } from "@/core/api/errors";
 
-declare global {
-  var __janSahayakInFlightRefreshes: Map<string, Promise<AuthTokenPair>> | undefined;
+interface RefreshFlight {
+  promise: Promise<AuthTokenPair>;
+  expiresAt: number;
+  successor?: string;
 }
 
-function getRefreshFlightMap(): Map<string, Promise<AuthTokenPair>> {
-  if (!globalThis.__janSahayakInFlightRefreshes) {
-    globalThis.__janSahayakInFlightRefreshes = new Map();
-  }
-  return globalThis.__janSahayakInFlightRefreshes;
+declare global {
+  var __janSahayakRefreshFlights: Map<string, RefreshFlight> | undefined;
 }
+
+function getRefreshFlightMap() {
+  return (globalThis.__janSahayakRefreshFlights ??= new Map<string, RefreshFlight>());
+}
+
+// Parallel requests may reach another route handler before the browser
+// receives Set-Cookie from the request that completed the rotation.
+const COOKIE_DELIVERY_WINDOW_MS = 3_000;
 
 /**
  * Ensures concurrent expired requests carrying the same rotating refresh token
@@ -22,15 +29,39 @@ export async function singleFlightRefresh(
 ): Promise<AuthTokenPair> {
   const flights = getRefreshFlightMap();
   const existing = flights.get(refreshToken);
-  if (existing) {
-    return existing;
+  if (existing && Date.now() < existing.expiresAt) {
+    return existing.promise;
   }
 
-  const promise = refreshFn(refreshToken).finally(() => {
-    flights.delete(refreshToken);
-  });
-  flights.set(refreshToken, promise);
-  return promise;
+  const flight: RefreshFlight = {
+    promise: refreshFn(refreshToken),
+    expiresAt: Infinity,
+  };
+  flights.set(refreshToken, flight);
+  const remove = () => {
+    if (flights.get(refreshToken) === flight) flights.delete(refreshToken);
+  };
+  try {
+    const tokens = await flight.promise;
+    flight.successor = tokens.refresh_token;
+    flight.expiresAt = Date.now() + COOKIE_DELIVERY_WINDOW_MS;
+    setTimeout(remove, COOKIE_DELIVERY_WINDOW_MS);
+    return tokens;
+  } catch (err) {
+    remove();
+    throw err;
+  }
+}
+
+/** Logout may itself arrive with the cookies that preceded a rotation. */
+export async function takeRotatedTokensForLogout(token: string | undefined) {
+  if (!token) return;
+  const flights = getRefreshFlightMap();
+  const pending = flights.get(token);
+  for (const [key, flight] of flights) {
+    if (key === token || flight.successor === token) flights.delete(key);
+  }
+  return pending?.promise.catch(() => undefined);
 }
 
 export interface BffFetchParams<T> {

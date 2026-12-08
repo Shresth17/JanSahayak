@@ -6,7 +6,7 @@ import { ShieldCheck } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { ensureDefaultAuthProvidersRegistered } from "@/core/auth/providers";
 import { resolveAuthProviderForMethod } from "@/core/auth/registry";
-import { sanitizeNextPath } from "@/core/auth/safeRedirect";
+import { getPostLoginPath } from "@/core/auth/safeRedirect";
 import { AuthForm, GuidedLoginWizard } from "@/features/auth";
 import { usePortalConfig } from "@/shared/hooks/usePortalConfig";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
@@ -30,8 +30,8 @@ function LoginContent(): React.ReactElement {
   const [authenticated, setAuthenticated] = React.useState(false);
   const [startPostAuth, setStartPostAuth] = React.useState(false);
 
-  const safeNext = sanitizeNextPath(searchParams.get("next"));
-  const landingPath = safeNext.split(/[?#]/)[0] === "/onboarding" ? "/" : safeNext;
+  const finishLogin = (isNewUser: boolean) =>
+    router.replace(getPostLoginPath(searchParams.get("next"), isNewUser));
   const method = config?.auth.method ?? "phone_last4";
   const provider = React.useMemo(() => resolveAuthProviderForMethod(method), [method]);
   const portalName = config
@@ -87,7 +87,7 @@ function LoginContent(): React.ReactElement {
                 config={config}
                 startPostAuth={startPostAuth}
                 onAuthenticated={() => setAuthenticated(true)}
-                onComplete={() => router.replace(landingPath)}
+                onComplete={finishLogin}
               />
             ) : (
               <AuthForm
@@ -100,7 +100,7 @@ function LoginContent(): React.ReactElement {
                     setGuided(true);
                     return;
                   }
-                  router.replace(landingPath);
+                  finishLogin(result.isNewUser);
                 }}
               />
             )}

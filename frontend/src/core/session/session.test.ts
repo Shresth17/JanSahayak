@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { AppError } from "@/core/api/errors";
-import { bffFetch, SessionExpiredError } from "./bffFetch";
+import { bffFetch, SessionExpiredError, singleFlightRefresh } from "./bffFetch";
 import { isMiddlewareSessionAllowed } from "./cookies";
 
 describe("isMiddlewareSessionAllowed", () => {
@@ -13,6 +13,22 @@ describe("isMiddlewareSessionAllowed", () => {
 });
 
 describe("bffFetch single-flight refresh", () => {
+  it("shares a completed rotation briefly without extending the window on each request", async () => {
+    vi.useFakeTimers();
+    try {
+      const pair = { access_token: "access-1", refresh_token: "refresh-1", expires_in_s: 900 };
+      const refresh = vi.fn().mockResolvedValueOnce(pair).mockRejectedValue(new SessionExpiredError());
+      expect(await singleFlightRefresh("old-cookie", refresh)).toBe(pair);
+      vi.advanceTimersByTime(2000);
+      expect(await singleFlightRefresh("old-cookie", refresh)).toBe(pair);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1001);
+      await expect(singleFlightRefresh("old-cookie", refresh)).rejects.toBeInstanceOf(SessionExpiredError);
+      expect(refresh).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("deduplicates concurrent refreshes for the same refresh token", async () => {
     let refreshCalls = 0;
     const refreshFn = vi.fn(async (rt: string) => {

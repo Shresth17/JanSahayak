@@ -166,13 +166,13 @@ describe("GuidedLoginWizard", () => {
     await user.click(screen.getByRole("button", { name: "Skip" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("could not be saved");
     await user.click(screen.getByRole("button", { name: "Continue to chat anyway" }));
-    expect(done).toHaveBeenCalledOnce();
+    expect(done).toHaveBeenCalledWith(true);
   });
   it("finishes immediately for a returning user", async () => {
     api.mockResolvedValue({ user_id: "u", is_new_user: false });
     const { user, done } = setup();
     await phoneAndPin(user);
-    await waitFor(() => expect(done).toHaveBeenCalledOnce());
+    await waitFor(() => expect(done).toHaveBeenCalledWith(false));
     expect(screen.queryByLabelText("Your name")).not.toBeInTheDocument();
   });
   it("saves a new user's name, district and block", async () => {
@@ -200,7 +200,7 @@ describe("GuidedLoginWizard", () => {
     await user.click(screen.getByRole("button", { name: "Next" }));
     await user.click(await screen.findByRole("button", { name: "चिनहट Chinhat" }));
     await user.click(screen.getByRole("button", { name: "Next" }));
-    await waitFor(() => expect(done).toHaveBeenCalledOnce());
+    await waitFor(() => expect(done).toHaveBeenCalledWith(true));
     expect(api).toHaveBeenCalledWith(
       "/api/me",
       expect.anything(),

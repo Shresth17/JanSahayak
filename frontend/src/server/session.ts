@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import type { AuthTokenPair } from "@/core/api/backendClient";
-import { toNormalizedErrorPayload } from "@/core/api/errors";
+import { AppError, toNormalizedErrorPayload } from "@/core/api/errors";
 import { bffFetch, SessionExpiredError } from "@/core/session/bffFetch";
 import {
   ACCESS_COOKIE_MAX_AGE_S,
@@ -65,10 +65,18 @@ export async function runBffRoute<T>(
       accessToken,
       refreshToken,
       refreshFn: (rt) => client.refresh(rt, ctx),
-      runWithToken,
+      runWithToken: async (token) => {
+        try {
+          return toResponse(await runWithToken(token));
+        } catch (err) {
+          if (err instanceof AppError && err.status === 401) throw err;
+          // Resource errors also need the new cookies if this request rotated them.
+          return errorJsonResponse(err);
+        }
+      },
     });
 
-    const res = toResponse(outcome.data);
+    const res = outcome.data;
     if (outcome.rotatedTokens) {
       setSessionCookies(res, host, outcome.rotatedTokens);
     }

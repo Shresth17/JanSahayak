@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AppError } from "@/core/api/errors";
 import { defaultChatTransport, type ChatTransport } from "@/core/chat/transport";
 import { useChatStore } from "../stores/chatStore";
 
@@ -30,10 +31,14 @@ export function useConversationStream(
     },
     staleTime: 0,
     refetchOnMount: "always",
+    retry: (count, err) => !(err instanceof AppError && err.status === 404) && count < 1,
   });
+  const missing = initialQuery.isFetchedAfterMount &&
+    initialQuery.error instanceof AppError && initialQuery.error.status === 404;
+  const canSubscribe = initialQuery.isFetchedAfterMount && Boolean(initialQuery.data) && !missing;
 
   React.useEffect(() => {
-    if (!conversationId) return;
+    if (!conversationId || !canSubscribe) return;
 
     const unsubscribe = transport.subscribe(conversationId, {
       onConnectionState: (state) => {
@@ -82,6 +87,7 @@ export function useConversationStream(
     };
   }, [
     conversationId,
+    canSubscribe,
     transport,
     setHistory,
     reconcileMessage,
@@ -104,6 +110,8 @@ export function useConversationStream(
   }, [conversationId, nextCursor, isLoadingOlder, transport, setHistory]);
 
   return {
+    history: initialQuery,
+    missing,
     hasOlder: Boolean(nextCursor),
     isLoadingHistory: initialQuery.isLoading || isLoadingOlder,
     loadOlder,
