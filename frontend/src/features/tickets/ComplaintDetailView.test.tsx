@@ -103,7 +103,7 @@ describe("ComplaintDetailView", () => {
     render(<QueryClientProvider client={qc}><NextIntlClientProvider locale="en" messages={enCatalog as AbstractIntlMessages}><ComplaintDetailView trackingId="JS-777" config={baseConfig} /></NextIntlClientProvider></QueryClientProvider>);
     fireEvent.click(await screen.findByRole("button", { name: "My problem is solved" }));
     expect(submitted).toBe(0);
-    expect(screen.getByText(/their linked case will also be closed/i)).toBeInTheDocument();
+    expect(screen.getByText(/updates its status for everyone who reported it/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Yes, close complaint" }));
     await waitFor(() => expect(submitted).toBe(1));
     await waitFor(() => expect(screen.queryByRole("button", { name: "My problem is solved" })).not.toBeInTheDocument());

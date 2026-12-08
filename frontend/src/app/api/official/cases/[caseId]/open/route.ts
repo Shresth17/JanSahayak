@@ -22,7 +22,7 @@ export async function POST(
   try {
     const session = requireOfficialSession(req);
     const { caseId } = await context.params;
-    const result = await openOfficialCase(caseId, session.operator_id);
+    const result = await openOfficialCase(caseId, session);
     return NextResponse.json(result);
   } catch (err) {
     return errorJsonResponse(err);

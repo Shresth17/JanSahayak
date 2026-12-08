@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from pydantic import ValidationError
@@ -27,9 +27,11 @@ from jansahayak.schemas.payload import (
     OperatorHitlResumeRequest,
     RawPayload,
     ResolutionFeedbackRequest,
+    ReportClosureRequest,
     VisionInput,
 )
 from jansahayak.service import JanSahayakService
+from jansahayak.storage.base import PendingCaseReportsError
 
 
 def _save_upload(upload_dir: Path, thread_id: str, upload: UploadFile) -> Path:
@@ -331,6 +333,8 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
                 comment=req.comment,
                 citizen_id=req.citizen_id,
             )
+        except PendingCaseReportsError as exc:
+            raise HTTPException(status_code=409, detail="LINKED_REPORTS_OPEN") from exc
         except PermissionError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if not updated:
@@ -374,26 +378,19 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
 
     @app.get("/api/v1/official/cases")
     def list_cases(
-        limit: int = 100,
+        limit: int = Query(20, ge=1, le=500),
+        page: int = Query(1, ge=1),
         department: str | None = None,
         status: str | None = None,
-        simulate_days: int = 0,
+        search: str | None = None,
+        simulate_days: int = Query(0, ge=0, le=365),
+        summary_only: bool = False,
     ) -> dict:
-        as_of = datetime.now(timezone.utc) + timedelta(days=simulate_days) if simulate_days > 0 else None
-        cases = svc.repo.list_cases(
-            limit=max(limit, 500) if (department or status) else limit,
-            as_of=as_of,
-        )
-        if department:
-            cases = [c for c in cases if str(c.get("department", "")).lower() == department.strip().lower()]
-        if status:
-            cases = [c for c in cases if str(c.get("status", "")).upper() == status.strip().upper()]
-        if department or status:
-            cases = cases[:limit]
-            for idx, item in enumerate(cases):
-                item["rank"] = idx + 1
-        p0s = svc.repo.list_p0_incidents(limit=limit)
-        return {"cases": cases, "p0_incidents": p0s}
+        as_of = datetime.now(timezone.utc) + timedelta(days=simulate_days)
+        result = svc.repo.list_case_page(page=page, limit=limit, department=department, status=status,
+                                        search=search, as_of=as_of, summary_only=summary_only)
+        result["p0_incidents"] = svc.repo.list_p0_incidents(limit=limit)
+        return result
 
     @app.get("/api/v1/official/cases/{case_id}")
     def get_case(case_id: str, simulate_days: int = 0) -> dict:
@@ -401,14 +398,26 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
         case = svc.repo.get_case(case_id, as_of=as_of)
         if not case:
             raise HTTPException(status_code=404, detail=f"Case {case_id} not found")
+        if "followups" not in case:
+            case["followups"] = svc.repo.list_case_followups(case_id)
         return case
 
     @app.get("/api/v1/official/cases/{case_id}/reports")
     def get_case_reports(case_id: str) -> dict:
-        reports = svc.repo.list_case_reports(case_id)
+        reports = svc.get_case_reports(case_id)
         if reports is None:
             raise HTTPException(status_code=404, detail="Case not found")
         return {"reports": reports}
+
+    @app.post("/api/v1/official/cases/{case_id}/reports/{report_id}/close")
+    def close_case_report(case_id: str, report_id: str, req: ReportClosureRequest) -> dict:
+        try:
+            found = svc.repo.close_case_report(case_id, report_id, req.operator_id, req.actor_role)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        if not found:
+            raise HTTPException(status_code=404, detail="Linked complaint not found")
+        return {"report_id": report_id, "closed": True}
 
     @app.post("/api/v1/official/cases/{case_id}/status")
     def update_case_status(
@@ -424,6 +433,8 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
                 notes=req.resolution_notes,
                 actor_role=req.actor_role,
             )
+        except PendingCaseReportsError as exc:
+            raise HTTPException(status_code=409, detail="LINKED_REPORTS_OPEN") from exc
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         if not updated:

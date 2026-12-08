@@ -211,6 +211,7 @@ def make_dispatch_analytics_node(repo: CaseRepository):
             queue_name=queue_name,
             is_p0=is_p0,
             receipt=receipt.model_dump(),
+            report_id=state.get("case_report_id"),
         )
         repo.append_audit_ledger(
             thread_id=str(state.get("thread_id")),

@@ -56,6 +56,7 @@ class AgentState(TypedDict, total=False):
     embedding: list[float]
     radar_match: dict[str, Any] | None
     case_action: Literal["FOLD", "FAKE_CLOSURE", "NEW_CASE", "P0_FAST_PATH"] | None
+    case_report_id: str
     master_case_id: str | None
     unique_reporter_count: int
     priority_score: float

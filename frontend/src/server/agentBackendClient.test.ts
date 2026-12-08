@@ -61,10 +61,12 @@ describe("AgentBackendClient", () => {
     store.tickets.set("JS-SHARED", { ownerUserId: firstId, detail: { ...detail } });
     store.tickets.set(`${secondId}:JS-SHARED`, { ownerUserId: secondId, detail: { ...detail } });
     let status = "OPEN";
+    let linkedReportOpen = true;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input.toString();
       if (url.endsWith("/resolution-feedback")) {
         expect(JSON.parse(String(init?.body))).toMatchObject({ decision: "SATISFIED", citizen_id: secondId });
+        if (linkedReportOpen) return Response.json({ detail: "LINKED_REPORTS_OPEN" }, { status: 409 });
         status = "CLOSED";
         return jsonResponse({ case: { case_id: "JS-SHARED", status, metadata: { citizen_verification: { status: "SATISFIED" } } } });
       }
@@ -73,6 +75,11 @@ describe("AgentBackendClient", () => {
     vi.stubGlobal("fetch", fetchMock);
     await expect(client.closeTicket(outsider.tokens.access_token, "JS-SHARED", ctx)).rejects.toMatchObject({ status: 404 });
     expect(fetchMock).not.toHaveBeenCalled();
+    await expect(client.closeTicket(second.tokens.access_token, "JS-SHARED", ctx)).rejects.toMatchObject({
+      status: 409, messageKey: "complaints.linkedReportsOpen",
+    });
+    expect(store.tickets.get("JS-SHARED")?.detail.status).not.toBe("closed");
+    linkedReportOpen = false;
     const closed = await client.closeTicket(second.tokens.access_token, "JS-SHARED", ctx);
     expect(closed.status).toBe("closed");
     expect(store.tickets.get("JS-SHARED")?.detail.status).toBe("closed");

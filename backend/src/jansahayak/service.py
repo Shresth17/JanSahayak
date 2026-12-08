@@ -39,6 +39,7 @@ from jansahayak.schemas.payload import (
     ManualTriageResumeRequest,
     OperatorHitlResumeRequest,
 )
+from jansahayak.reports import submission_details, submission_report_id
 from jansahayak.schemas.triage import TriageOutput
 from jansahayak.storage.base import CaseRepository
 from jansahayak.storage.factory import build_repository
@@ -271,6 +272,11 @@ class JanSahayakService:
             "citizen_hash": values.get("citizen_hash"),
             "channel": values.get("channel") or "web",
             "canonical": sec_canon,
+            "raw_payload": values.get("raw_payload") or {},
+            "delta_payload": values.get("delta_payload"),
+            "conversation_history": values.get("conversation_history") or [],
+            "audio_result": values.get("audio_result"),
+            "vision_result": values.get("vision_result"),
             "hazard_score": sec_hazard,
             "hazard_category": sec_hazard_cat,
             "modality_conflicts": [],
@@ -468,6 +474,36 @@ class JanSahayakService:
 
     def get_thread_status(self, thread_id: str) -> dict[str, Any]:
         return self._inspect_thread(thread_id, persist=False)
+
+    def get_case_reports(self, case_id: str) -> list[dict[str, Any]] | None:
+        reports = self.repo.list_case_reports(case_id)
+        if not reports:
+            return reports
+        legacy = {
+            r["report_id"]: r for r in reports
+            if r["report_id"] and (not r["details"] or r["report_id"].startswith("DSP-"))
+        }
+        if not legacy:
+            return reports
+        # A retained checkpoint can recover the original intake. Verify the stable
+        # submission ID before attaching any citizen text to a historical row.
+        for thread_id in self.repo.case_dispatch_threads(case_id):
+            state = self.graph.get_state(self._config(thread_id)).values or {}
+            for outcome in [state, *(state.get("additional_outcomes") or [])]:
+                if outcome.get("master_case_id") != case_id:
+                    continue
+                triage = outcome.get("triage_output") or {}
+                key = submission_report_id(state, str(triage.get("issue_summary") or ""))
+                receipt_id = (outcome.get("dispatch_result") or {}).get("dispatch_id")
+                report = legacy.pop(key, None) or legacy.pop(receipt_id, None)
+                if report:
+                    canonical = dict(state.get("canonical") or {})
+                    if outcome is not state:
+                        canonical["merged_description"] = outcome.get("issue_description")
+                    report["details"] = submission_details({**state, **outcome, "canonical": canonical})
+            if not legacy:
+                break
+        return reports
 
     def list_hitl_queue(self) -> list[dict[str, Any]]:
         rows = self.repo.list_threads(interrupt_types=("HITL_TRIAGE", "HITL_OPERATOR"))

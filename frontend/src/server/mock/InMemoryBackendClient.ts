@@ -1,3 +1,4 @@
+import { assertMockReportsClosed } from "./caseReports";
 import crypto from "node:crypto";
 import type {
   AuthTokenPair,
@@ -601,6 +602,14 @@ export class InMemoryBackendClient implements BackendClient {
       });
     }
 
+    const feedbackCaseId = activeResInterruptId
+      ? pendingResClarifier?.caseId ?? /^res_feedback_([^_]+)_/.exec(activeResInterruptId)?.[1]
+      : undefined;
+    const resolutionResponse = feedbackCaseId ? { caseId: feedbackCaseId, classified: classifyResolutionDecision(text) } : undefined;
+    if (resolutionResponse && ["SATISFIED", "NEEDS_TIME"].includes(resolutionResponse.classified.decision)) {
+      assertMockReportsClosed(resolutionResponse.caseId);
+    }
+
     const nowIso = new Date().toISOString();
     const userMessage: ChatMessage = {
       id: `msg_${crypto.randomUUID().slice(0, 10)}`,
@@ -626,23 +635,19 @@ export class InMemoryBackendClient implements BackendClient {
     const response: SendMessageResponse = { user_message: userMessage, run_id: runId };
     store.idempotency.set(idemKey, response);
 
-    if (activeResInterruptId) {
-      const match = /^res_feedback_([^_]+)_/.exec(activeResInterruptId);
-      const caseId = pendingResClarifier?.caseId ?? match?.[1];
-      if (caseId) {
-        const classified = classifyResolutionDecision(text);
-        setTimeout(() => {
-          applyCitizenResolutionDecisionToStore({
-            userId: user.id,
-            conversationId,
-            caseId,
-            decision: classified.decision,
-            comment: classified.comment,
-            locale: parsedMeta.locale,
-          });
-        }, 120);
-        return response;
-      }
+    if (resolutionResponse) {
+      const { caseId, classified } = resolutionResponse;
+      setTimeout(() => {
+        applyCitizenResolutionDecisionToStore({
+          userId: user.id,
+          conversationId,
+          caseId,
+          decision: classified.decision,
+          comment: classified.comment,
+          locale: parsedMeta.locale,
+        });
+      }, 120);
+      return response;
     }
 
     // Trigger asynchronous simulated LangGraph pipeline + SSE events
@@ -1266,6 +1271,7 @@ export class InMemoryBackendClient implements BackendClient {
       throw new AppError({ status: 409, code: "CONFLICT", messageKey: "complaints.closeEmergencyUnavailable" });
     }
     if (ticket.status === "closed") return ticket;
+    assertMockReportsClosed(caseId);
     syncOfficialCaseToPortalStore({
       case_id: caseId,
       status: "CLOSED",

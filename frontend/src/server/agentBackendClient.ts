@@ -1974,6 +1974,9 @@ export class AgentBackendClient implements BackendClient {
         params.signal,
       );
       if (res.status === 409) {
+        if ((await res.json().catch(() => null))?.detail === "LINKED_REPORTS_OPEN") {
+          throw new AppError({ status: 409, code: "LINKED_REPORTS_OPEN", messageKey: "complaints.linkedReportsOpen" });
+        }
         blockedByDmLock = true;
       } else if (!res.ok) {
         throw new AppError({
@@ -2179,6 +2182,9 @@ export class AgentBackendClient implements BackendClient {
       throw new AppError({ status: 503, code: "SERVER_ERROR", messageKey: "complaints.closeError" });
     }
     if (!response.ok) {
+      if (response.status === 409 && (await response.json().catch(() => null))?.detail === "LINKED_REPORTS_OPEN") {
+        throw new AppError({ status: 409, code: "LINKED_REPORTS_OPEN", messageKey: "complaints.linkedReportsOpen" });
+      }
       throw new AppError({ status: response.status, code: "SERVER_ERROR", messageKey: "complaints.closeError" });
     }
     const result = z.object({ case: AgentOfficialCaseSchema }).parse(await response.json());

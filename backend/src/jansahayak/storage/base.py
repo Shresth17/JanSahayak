@@ -360,6 +360,37 @@ def apply_resolution_feedback(
     return meta, next_status, next_esc, v_status, audit_action, escalated_to_dm
 
 
+class PendingCaseReportsError(Exception):
+    """A master case cannot be closed while linked submissions await review."""
+
+
+class MasterAlreadyClosedError(Exception):
+    """An active radar match closed before the submission was saved."""
+
+
+OPEN_REPORT_FILTER = "kind <> 'original' AND closed_at IS NULL"
+CASE_WITH_OPEN_REPORTS = f"""
+    SELECT master_cases.*, (
+        SELECT COUNT(*) FROM case_reports WHERE case_id = master_cases.case_id AND {OPEN_REPORT_FILTER}
+    ) AS open_report_count FROM master_cases
+"""
+
+
+def require_case_officer(old_status: str, meta: dict[str, Any], actor_role: str) -> None:
+    role_upper = actor_role.upper()
+    is_dm = role_upper == "DM"
+    is_dm_locked_case = (
+        old_status == "ESCALATED_DM"
+        or bool(meta.get("escalated_to_dm"))
+        or bool(meta.get("dm_closed"))
+        or bool(meta.get("reopen_locked"))
+    )
+    if is_dm_locked_case and not is_dm:
+        raise PermissionError(
+            "This complaint is escalated to or closed by the District Magistrate (DM); department officials cannot modify it."
+        )
+
+
 def prepare_case_status_update(
     *,
     case_id: str,
@@ -375,18 +406,8 @@ def prepare_case_status_update(
     now_iso: str,
 ) -> tuple[str, int, str | None, dict[str, Any], tuple[str, str, str, dict[str, Any]] | None]:
     """Validate DM/department permissions and prepare updated status & metadata."""
-    role_upper = actor_role.upper()
-    is_dm = role_upper == "DM"
-    is_dm_locked_case = (
-        old_status == "ESCALATED_DM"
-        or bool(meta.get("escalated_to_dm"))
-        or bool(meta.get("dm_closed"))
-        or bool(meta.get("reopen_locked"))
-    )
-    if is_dm_locked_case and not is_dm:
-        raise PermissionError(
-            "This complaint is escalated to or closed by the District Magistrate (DM); department officials cannot modify it."
-        )
+    require_case_officer(old_status, meta, actor_role)
+    is_dm = actor_role.upper() == "DM"
 
     cleaned_note = (notes or "").strip()
     if cleaned_note:
@@ -498,6 +519,7 @@ class CaseRepository(Protocol):
         p0_threshold: int = 5,
         report_id: str | None = None,
         report_summary: str | None = None,
+        report_details: dict[str, Any] | None = None,
     ) -> FoldResult: ...
 
     def reopen_fake_closure(
@@ -514,6 +536,7 @@ class CaseRepository(Protocol):
         p0_threshold: int = 5,
         report_id: str | None = None,
         report_summary: str | None = None,
+        report_details: dict[str, Any] | None = None,
     ) -> FoldResult: ...
 
     def create_master_case(
@@ -534,9 +557,14 @@ class CaseRepository(Protocol):
         escalation_reason: str | None = None,
         metadata: dict[str, Any] | None = None,
         report_id: str | None = None,
+        report_details: dict[str, Any] | None = None,
     ) -> tuple[str, int, float, float]: ...
 
+    def case_dispatch_threads(self, case_id: str) -> list[str]: ...
+
     def list_case_reports(self, case_id: str) -> list[dict[str, Any]] | None: ...
+
+    def close_case_report(self, case_id: str, report_id: str, operator_id: str, actor_role: str) -> bool: ...
 
     def update_case_status(
         self,
@@ -575,6 +603,7 @@ class CaseRepository(Protocol):
         queue_name: str,
         is_p0: bool,
         receipt: dict[str, Any],
+        report_id: str | None = None,
     ) -> None: ...
 
     def upsert_thread(
@@ -592,6 +621,12 @@ class CaseRepository(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     def get_case(self, case_id: str, as_of: datetime | None = None) -> dict[str, Any] | None: ...
+    def list_case_page(
+        self, *, page: int = 1, limit: int = 20, department: str | None = None,
+        status: str | None = None, search: str | None = None, as_of: datetime | None = None,
+        summary_only: bool = False,
+    ) -> dict[str, Any]: ...
+
     def list_cases(self, limit: int = 100, as_of: datetime | None = None) -> list[dict[str, Any]]: ...
     def list_p0_incidents(self, limit: int = 100) -> list[dict[str, Any]]: ...
     def list_dm_audit_feed(self, limit: int = 100) -> list[dict[str, Any]]: ...

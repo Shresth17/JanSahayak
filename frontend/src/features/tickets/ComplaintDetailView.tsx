@@ -223,7 +223,7 @@ export function ComplaintDetailView({
                     <Button variant="outline" onClick={() => { setConfirmClose(false); closeMutation.reset(); }} disabled={closeMutation.isPending}>{t("app.cancel")}</Button>
                   </div>
                   {closeMutation.isError ? (
-                    <Alert tone="danger">{closeMutation.error instanceof AppError && closeMutation.error.messageKey === "complaints.closeEmergencyUnavailable" ? t("complaints.closeEmergencyUnavailable") : t("complaints.closeError")}</Alert>
+                    <Alert tone="danger">{closeMutation.error instanceof AppError && ["complaints.closeEmergencyUnavailable", "complaints.linkedReportsOpen"].includes(closeMutation.error.messageKey) ? t(closeMutation.error.messageKey) : t("complaints.closeError")}</Alert>
                   ) : null}
                 </div>
               ) : (

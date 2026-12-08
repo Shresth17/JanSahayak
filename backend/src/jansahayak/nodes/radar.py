@@ -3,20 +3,13 @@
 from __future__ import annotations
 
 from typing import Any
-import hashlib
-import json
 
 from jansahayak.adapters.base import AdapterBundle
 from jansahayak.config import Settings
 from jansahayak.rules.ontology import get_dynamic_radar_radius
 from jansahayak.state import AgentState
-from jansahayak.storage.base import CaseRepository
-
-
-def _report_id(state: AgentState, summary: str) -> str:
-    """Stable per-submission key prevents retries from duplicating report history."""
-    payload = [str(state.get("thread_id") or ""), str(state.get("citizen_hash") or ""), summary]
-    return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode("utf-8")).hexdigest()
+from jansahayak.reports import submission_details, submission_report_id
+from jansahayak.storage.base import CaseRepository, MasterAlreadyClosedError
 
 
 def make_geo_semantic_radar_node(settings: Settings, adapters: AdapterBundle, repo: CaseRepository):
@@ -91,22 +84,31 @@ def make_fold_case_node(settings: Settings, repo: CaseRepository):
         citizen_hash = str(state.get("citizen_hash"))
         triage = state.get("triage_output") or {}
         summary = str(triage.get("issue_summary") or "")
-        res = repo.fold_to_master_case(
-            case_id=case_id,
-            citizen_hash=citizen_hash,
-            alpha=settings.priority_boost_alpha,
-            cap=settings.priority_boost_cap,
-            incoming_urgency=triage.get("urgency"),
-            incoming_urgency_score=triage.get("urgency_score"),
-            p2_threshold=settings.corroboration_p2_threshold,
-            p1_threshold=settings.corroboration_p1_threshold,
-            p0_threshold=settings.corroboration_p0_threshold,
-            report_id=_report_id(state, summary),
-            report_summary=summary,
-        )
+        report_id = submission_report_id(state, summary)
+        try:
+            res = repo.fold_to_master_case(
+                case_id=case_id,
+                citizen_hash=citizen_hash,
+                alpha=settings.priority_boost_alpha,
+                cap=settings.priority_boost_cap,
+                incoming_urgency=triage.get("urgency"),
+                incoming_urgency_score=triage.get("urgency_score"),
+                p2_threshold=settings.corroboration_p2_threshold,
+                p1_threshold=settings.corroboration_p1_threshold,
+                p0_threshold=settings.corroboration_p0_threshold,
+                report_id=report_id,
+                report_summary=summary,
+                report_details=submission_details(state),
+            )
+        except MasterAlreadyClosedError:
+            # The officer closed the case after radar read it. Apply the closed-match threshold.
+            if match.get("similarity_score", 0) >= settings.geo_closed_threshold:
+                return make_fake_closure_node(settings, repo)(state)
+            return make_create_case_node(repo)(state)
         return {
             "case_action": "FOLD",
             "master_case_id": case_id,
+            "case_report_id": report_id,
             "unique_reporter_count": res.unique_reporter_count,
             "priority_score": res.priority_score,
             "escalation_level": res.escalation_level,
@@ -144,6 +146,7 @@ def make_fake_closure_node(settings: Settings, repo: CaseRepository):
         citizen_hash = str(state.get("citizen_hash"))
         triage = state.get("triage_output") or {}
         summary = str(triage.get("issue_summary") or "")
+        report_id = submission_report_id(state, summary)
         res = repo.reopen_fake_closure(
             case_id=case_id,
             citizen_hash=citizen_hash,
@@ -155,12 +158,14 @@ def make_fake_closure_node(settings: Settings, repo: CaseRepository):
             p2_threshold=settings.corroboration_p2_threshold,
             p1_threshold=settings.corroboration_p1_threshold,
             p0_threshold=settings.corroboration_p0_threshold,
-            report_id=_report_id(state, summary),
+            report_id=report_id,
             report_summary=summary,
+            report_details=submission_details(state),
         )
         return {
             "case_action": "FAKE_CLOSURE",
             "master_case_id": case_id,
+            "case_report_id": report_id,
             "unique_reporter_count": res.unique_reporter_count,
             "priority_score": res.priority_score,
             "escalation_level": res.escalation_level,
@@ -199,6 +204,7 @@ def make_create_case_node(repo: CaseRepository):
         lon = float(loc["lon"]) if loc else None
         ward = triage.get("ward_or_gp") or canonical.get("ward_or_gp")
 
+        report_id = submission_report_id(state, str(triage["issue_summary"]))
         case_id, unique_count, priority, stored_score = repo.create_master_case(
             citizen_hash=str(state.get("citizen_hash")),
             department=str(triage["department"]),
@@ -219,11 +225,13 @@ def make_create_case_node(repo: CaseRepository):
                 "languages": canonical.get("detected_languages"),
                 "channel": state.get("channel"),
             },
-            report_id=_report_id(state, str(triage["issue_summary"])),
+            report_id=report_id,
+            report_details=submission_details(state),
         )
         return {
             "case_action": "NEW_CASE",
             "master_case_id": case_id,
+            "case_report_id": report_id,
             "unique_reporter_count": unique_count,
             "priority_score": priority,
             "escalation_level": 0,

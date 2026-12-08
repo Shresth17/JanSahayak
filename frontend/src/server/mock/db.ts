@@ -62,6 +62,7 @@ export interface MockStore {
   conversations: Map<string, { ownerUserId: string; summary: ConversationSummary }>;
   messages: Map<string, ChatMessage[]>;
   tickets: Map<string, { ownerUserId: string; detail: TicketDetail }>;
+  reportClosures: Map<string, { closed_at: string; closed_by: string }>;
   interrupts: Map<string, MockInterruptRecord>;
   idempotency: Map<string, SendMessageResponse>;
   sseSubscribers: Map<string, Set<(event: SseEvent) => void>>;
@@ -89,6 +90,7 @@ function createInitialMockStore(): MockStore {
     conversations: new Map(),
     messages: new Map(),
     tickets: new Map(),
+    reportClosures: new Map(),
     interrupts: new Map(),
     idempotency: new Map(),
     sseSubscribers: new Map(),
@@ -136,6 +138,7 @@ export function getMockStore(): MockStore {
   if (!globalThis.__janSahayakMock) {
     globalThis.__janSahayakMock = createInitialMockStore();
   }
+  globalThis.__janSahayakMock.reportClosures ??= new Map();
   return globalThis.__janSahayakMock;
 }
 

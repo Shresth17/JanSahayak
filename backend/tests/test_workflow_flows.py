@@ -261,6 +261,19 @@ def test_geo_semantic_fold_unique_citizen_and_fake_closure_l2(build_test_service
     assert "REPEAT_SAME_CITIZEN_NO_BOOST" in r3["routing_decision"]["policy_tags"]
 
     # Official closes the case -> Citizen 3 reports recurrence within 30d -> Fake-Closure L2 + DM Audit
+    reports = svc.repo.list_case_reports(case_id)
+    assert [r["details"]["ward_or_gp"] for r in reports] == ["Ward-12"] * 3
+    assert len({r["details"]["ticket_id"] for r in reports}) == 3
+    merged = next(r for r in reports if r["kind"] == "merged")
+    # Simulate history written by the previous version. The retained intake
+    # must be matched to this particular submission, even with identical text.
+    with svc.repo._lock, svc.repo._conn:
+        svc.repo._conn.execute("UPDATE case_reports SET details = NULL WHERE report_id = ?", (merged["report_id"],))
+    recovered = next(r for r in svc.get_case_reports(case_id) if r["report_id"] == merged["report_id"])
+    assert recovered["details"] == merged["details"]
+    for report in reports:
+        if report["kind"] == "merged":
+            assert svc.repo.close_case_report(case_id, report["report_id"], "official-9", "DEPARTMENT_OFFICER")
     svc.repo.update_case_status(case_id, status="CLOSED", operator_id="official-9", notes="Marked fixed")
     r4 = svc.submit_grievance(
         IntakeRequest(

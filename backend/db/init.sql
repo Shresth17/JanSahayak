@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS case_reports (
     report_id TEXT NOT NULL,
     summary TEXT NOT NULL,
     kind TEXT NOT NULL,
+    details JSONB,
+    closed_at TIMESTAMPTZ,
+    closed_by TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (case_id, report_id)
 );

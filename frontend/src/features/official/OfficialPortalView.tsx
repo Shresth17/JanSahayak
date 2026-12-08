@@ -2,6 +2,8 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
+import { briefComplaintTitle, splitComplaintSummary, summaryOnlyReplies } from "@/core/official/complaintText";
+import { CaseText, FollowupHistory } from "./FollowupHistory";
 import { CaseReportsButton } from "./CaseReportsButton";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -9,15 +11,12 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
-  Clock,
+  ArrowLeft,
   ExternalLink,
   Eye,
-  FileText,
   Gavel,
-  Layers,
   Lock,
   LogOut,
-  MapPin,
   MessageSquarePlus,
   RefreshCw,
   RotateCcw,
@@ -66,6 +65,7 @@ const OfficialCaseSchema = z.object({
   lat: z.number().nullish(),
   lon: z.number().nullish(),
   unique_reporter_count: z.number().nullish(),
+  open_report_count: z.number().int().nonnegative().optional(),
   priority_score: z.number().nullish(),
   assigned_queue: z.string().nullish(),
   metadata: z
@@ -110,8 +110,8 @@ const OfficialCaseSchema = z.object({
           reopen_count: z.number().optional(),
           escalated_to_dm: z.boolean().optional(),
           can_reopen: z.boolean().optional(),
-          resolved_by_operator_id: z.string().optional(),
-          routed_to_operator: z.string().optional(),
+          resolved_by_operator_id: z.string().nullish(),
+          routed_to_operator: z.string().nullish(),
           updated_at: z.string().optional(),
         })
         .optional(),
@@ -151,7 +151,7 @@ const OfficialCaseSchema = z.object({
   rank: z.number().nullish(),
 });
 
-type OfficialCase = z.infer<typeof OfficialCaseSchema>;
+export type OfficialCase = z.infer<typeof OfficialCaseSchema>;
 
 const HitlItemSchema = z
   .object({
@@ -190,6 +190,11 @@ const DmAuditItemSchema = z
 
 const OfficialOverviewSchema = z.object({
   mode: z.string(),
+  page: z.number().int().positive(),
+  page_size: z.number().int().positive(),
+  total: z.number().int().nonnegative(),
+  total_pages: z.number().int().positive(),
+  under_review_count: z.number().int().nonnegative(),
   dashboard: z
     .object({
       total_master_cases: z.number().default(0),
@@ -329,7 +334,23 @@ export function OfficialPortalView({
   const [simulateDays, setSimulateDays] = React.useState<number>(0);
   const [selectedCaseId, setSelectedCaseId] = React.useState<string | null>(null);
   const [caseSearch, setCaseSearch] = React.useState("");
-  const caseDetailRef = React.useRef<HTMLDivElement>(null);
+  const [searchTerm, setSearchTerm] = React.useState("");
+  const [page, setPage] = React.useState(1);
+  const queueHeading = React.useRef<HTMLHeadingElement>(null);
+
+  React.useEffect(() => {
+    const next = caseSearch.trim();
+    if (next === searchTerm) return;
+    const timer = window.setTimeout(() => {
+      setPage(1);
+      setSearchTerm(next);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [caseSearch, searchTerm]);
+
+  const [detailSection, setDetailSection] = React.useState<"overview" | "followups" | "actions">("overview");
+  const backButtonRef = React.useRef<HTMLButtonElement>(null);
+  const returnToCase = React.useRef<string | null>(null);
   const [notes, setNotes] = React.useState<string>("");
   const [followupPrompt, setFollowupPrompt] = React.useState<string>("");
   const [banner, setBanner] = React.useState<{
@@ -356,16 +377,16 @@ export function OfficialPortalView({
       meQuery.data?.operator_id ?? "",
       selectedDept,
       selectedStatus,
-      simulateDays,
+      simulateDays, page, searchTerm,
     ],
     enabled: Boolean(meQuery.data),
-    queryFn: () => {
-      const sp = new URLSearchParams();
+    queryFn: ({ signal }) => {
+      const sp = new URLSearchParams({ page: String(page) });
+      if (searchTerm) sp.set("search", searchTerm);
       if (selectedDept !== "all") sp.set("department", selectedDept);
       if (selectedStatus !== "all") sp.set("status", selectedStatus);
       if (simulateDays > 0) sp.set("simulate_days", String(simulateDays));
-      const qs = sp.toString() ? `?${sp.toString()}` : "";
-      return apiFetch(`/api/official/overview${qs}`, OfficialOverviewSchema);
+      return apiFetch(`/api/official/overview?${sp}`, OfficialOverviewSchema, { signal });
     },
     staleTime: 0,
     refetchInterval: 5000,
@@ -376,6 +397,18 @@ export function OfficialPortalView({
       router.replace("/official/login");
     }
   }, [overviewQuery.error, router]);
+
+  const caseDetailQuery = useQuery({
+    queryKey: ["official-case-detail", selectedCaseId, meQuery.data?.operator_id, meQuery.data?.department, simulateDays],
+    enabled: Boolean(selectedCaseId && meQuery.data),
+    queryFn: () => apiFetch(`/api/official/cases/${encodeURIComponent(selectedCaseId!)}?simulate_days=${simulateDays}`, OfficialCaseSchema),
+    refetchInterval: 5000,
+  });
+
+  const refreshCases = () => {
+    void queryClient.invalidateQueries({ queryKey: ["official-overview"] });
+    void queryClient.invalidateQueries({ queryKey: ["official-case-detail"] });
+  };
 
   const switchPortalMutation = useMutation({
     mutationFn: async (portal: GovernmentPortalDef) => {
@@ -392,6 +425,9 @@ export function OfficialPortalView({
     onSuccess: async (portal) => {
       setSelectedCaseId(null);
       setBanner(null);
+      setPage(1);
+      setCaseSearch("");
+      setSearchTerm("");
       setSelectedDept("all");
       setSelectedStatus(portal.role === "DM" ? "ESCALATED_DM" : "all");
       await queryClient.invalidateQueries({ queryKey: ["official-me"] });
@@ -413,11 +449,14 @@ export function OfficialPortalView({
         body: {},
       }),
     onSuccess: (res) => {
+      setDetailSection("overview");
+      setNotes("");
+      setFollowupPrompt("");
       setSelectedCaseId(res.case.case_id);
       if (res.transitionedToReview) {
         setBanner({ tone: "success", text: t("official.transitionNotice") });
       }
-      void queryClient.invalidateQueries({ queryKey: ["official-overview"] });
+      refreshCases();
       void queryClient.invalidateQueries({ queryKey: ["tickets"] });
       void queryClient.invalidateQueries({ queryKey: ["ticket"] });
     },
@@ -456,15 +495,17 @@ export function OfficialPortalView({
             ? t("official.statusResolvedNotice")
             : t("official.statusUpdated"),
       });
-      void queryClient.invalidateQueries({ queryKey: ["official-overview"] });
+      refreshCases();
       void queryClient.invalidateQueries({ queryKey: ["tickets"] });
       void queryClient.invalidateQueries({ queryKey: ["ticket"] });
     },
     onError: (err) => {
-      setBanner({
-        tone: "danger",
-        text: err instanceof Error ? err.message : t("errors.server"),
-      });
+      if (err instanceof AppError && err.code === "LINKED_REPORTS_OPEN") {
+        refreshCases();
+        setBanner({ tone: "danger", text: t("official.report.refreshReview") });
+        return;
+      }
+      setBanner({ tone: "danger", text: err instanceof Error ? err.message : t("errors.server") });
     },
   });
 
@@ -481,7 +522,7 @@ export function OfficialPortalView({
     onSuccess: () => {
       setNotes("");
       setBanner({ tone: "success", text: t("official.noteSaved") });
-      void queryClient.invalidateQueries({ queryKey: ["official-overview"] });
+      refreshCases();
     },
     onError: (err) => {
       setBanner({
@@ -503,7 +544,7 @@ export function OfficialPortalView({
       ),
     onSuccess: () => {
       setBanner({ tone: "success", text: t("official.statusUpdated") });
-      void queryClient.invalidateQueries({ queryKey: ["official-overview"] });
+      refreshCases();
       void queryClient.invalidateQueries({ queryKey: ["tickets"] });
     },
     onError: (err) => {
@@ -530,7 +571,7 @@ export function OfficialPortalView({
     onSuccess: () => {
       setFollowupPrompt("");
       setBanner({ tone: "success", text: t("official.followupSentNotice") });
-      void queryClient.invalidateQueries({ queryKey: ["official-overview"] });
+      refreshCases();
       void queryClient.invalidateQueries({ queryKey: ["tickets"] });
     },
     onError: (err) => {
@@ -558,7 +599,7 @@ export function OfficialPortalView({
           ? t("official.followupAgentCreatedNotice")
           : t("official.followupNoMissingNotice"),
       });
-      void queryClient.invalidateQueries({ queryKey: ["official-overview"] });
+      refreshCases();
     },
     onError: (err) => {
       setBanner({
@@ -570,13 +611,15 @@ export function OfficialPortalView({
 
   const data = overviewQuery.data;
   const cases = data?.cases ?? [];
-  const searchTerm = caseSearch.trim().toLocaleLowerCase();
-  const visibleCases = searchTerm
-    ? cases.filter((item) =>
-        [item.case_id, item.issue_summary, item.department, item.service, item.ward_or_gp]
-          .some((value) => value?.toLocaleLowerCase().includes(searchTerm)),
-      )
-    : cases;
+  // A live update can remove the last case from the current filtered page.
+  React.useEffect(() => {
+    if (data && data.page !== page) setPage(data.page);
+  }, [data, page]);
+  function goToPage(next: number) {
+    setPage(next);
+    queueHeading.current?.focus();
+    queueHeading.current?.scrollIntoView({ block: "start" });
+  }
   const dashboard = data?.dashboard;
   const hitlQueue = data?.hitl_queue ?? [];
   const dmAuditFeed = data?.dm_audit_feed ?? [];
@@ -585,12 +628,26 @@ export function OfficialPortalView({
   const departments = Object.entries(dashboard?.by_department ?? {}).sort(
     (a, b) => b[1] - a[1],
   );
-  const underReviewCount = cases.filter((c) => c.status.toUpperCase() === "IN_PROGRESS").length;
+  const underReviewCount = data?.under_review_count ?? 0;
 
-  const selectedCase: OfficialCase | undefined = cases.find((c) => c.case_id === selectedCaseId);
+  const selectedCase = caseDetailQuery.data;
+  const queueRank = selectedCaseId ? cases.find((item) => item.case_id === selectedCaseId)?.rank : undefined;
+  const { original, updates } = splitComplaintSummary(selectedCase?.issue_summary);
+  const title = briefComplaintTitle(original) || (selectedCase?.service ? formatServiceName(selectedCase.service) : t("official.caseFile.complaint"));
+  const legacyReplies = summaryOnlyReplies(
+    updates, selectedCase?.followups.map((f) => f.citizen_reply_text) ?? [],
+    Array.from(selectedCase?.issue_summary ?? "").length === 1000,
+  );
+  const followupCount = (selectedCase?.followups.length ?? 0) + legacyReplies.length;
   React.useEffect(() => {
-    if (selectedCaseId && window.matchMedia("(max-width: 1023px)").matches) {
-      caseDetailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (selectedCaseId) {
+      returnToCase.current = selectedCaseId;
+      backButtonRef.current?.focus();
+      backButtonRef.current?.scrollIntoView({ block: "start" });
+    } else if (returnToCase.current) {
+      const trigger = document.getElementById(`open-${returnToCase.current}`) ?? document.getElementById("official-case-search");
+      trigger?.focus();
+      returnToCase.current = null;
     }
   }, [selectedCaseId]);
   const selectedCaseAudit = selectedCase
@@ -599,10 +656,6 @@ export function OfficialPortalView({
 
   const dateTimeFmt = React.useMemo(
     () => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }),
-    [locale],
-  );
-  const dateOnlyFmt = React.useMemo(
-    () => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }),
     [locale],
   );
   const effectiveReferenceMs =
@@ -617,6 +670,7 @@ export function OfficialPortalView({
     } finally {
       queryClient.removeQueries({ queryKey: ["official-me"] });
       queryClient.removeQueries({ queryKey: ["official-overview"] });
+      queryClient.removeQueries({ queryKey: ["official-case-detail"] });
       router.replace("/official/login");
     }
   };
@@ -656,7 +710,6 @@ export function OfficialPortalView({
   ];
 
   const handleOpenCase = (item: OfficialCase) => {
-    setSelectedCaseId(item.case_id);
     setBanner(null);
     openCaseMutation.mutate(item.case_id);
   };
@@ -764,6 +817,7 @@ export function OfficialPortalView({
           </Alert>
         ) : null}
 
+        {!(activeTab === "cases" && selectedCaseId) && <>
         <div className="civic-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-3 sm:px-7 sm:py-5">
           <div className="max-w-2xl">
             <h2 className="text-2xl font-bold sm:text-3xl">{t("official.workspaceTitle")}</h2>
@@ -799,7 +853,7 @@ export function OfficialPortalView({
           >
             <Building2 className="h-4 w-4" aria-hidden="true" />
             <span>
-              {t("official.tabCases")} ({cases.length})
+              {t("official.tabCases")} ({data?.total ?? "…"})
             </span>
           </Button>
           <Button
@@ -826,12 +880,14 @@ export function OfficialPortalView({
           </Button>
         </div>
 
+        </>}
         {activeTab === "cases" ? (
           <div className="space-y-4">
+            {!selectedCaseId ? <>
             <div className="space-y-4 rounded-2xl border border-border-subtle bg-surface p-4 shadow-sm">
               <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
                 <div>
-                  <h3 className="font-bold text-ink">{t("official.queueTitle")}</h3>
+                  <h3 ref={queueHeading} tabIndex={-1} className="scroll-mt-24 font-bold text-ink">{t("official.queueTitle")}</h3>
                   <p className="mt-1 text-xs text-ink-secondary">{t("official.queueHelp")}</p>
                 </div>
                 <div className="w-full sm:max-w-xs">
@@ -846,7 +902,7 @@ export function OfficialPortalView({
                 {!isScopedDesk && (
                   <div>
                     <label htmlFor="official-desk-filter" className="mb-1.5 block text-sm font-semibold text-ink-secondary">{t("official.departmentLabel")}</label>
-                    <select id="official-desk-filter" value={selectedDept} onChange={(e) => setSelectedDept(e.target.value)} className="min-h-11 w-full rounded-xl border border-border-subtle bg-canvas px-3 text-sm text-ink">
+                    <select id="official-desk-filter" value={selectedDept} onChange={(e) => { setSelectedDept(e.target.value); setPage(1); }} className="min-h-11 w-full rounded-xl border border-border-subtle bg-canvas px-3 text-sm text-ink">
                       <option value="all">{t("official.allDepartments")}</option>
                       {selectedDept !== "all" && !departments.some(([name]) => name === selectedDept) && <option value={selectedDept}>{selectedDept}</option>}
                       {departments.map(([name, count]) => <option key={name} value={name}>{name} ({count})</option>)}
@@ -855,7 +911,7 @@ export function OfficialPortalView({
                 )}
                 <div className="min-w-0">
                   <label htmlFor="official-status-filter" className="mb-1.5 block text-xs font-semibold text-ink-secondary">{t("official.statusFilterLabel")}</label>
-                  <select id="official-status-filter" value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)} className="min-h-11 w-full rounded-xl border border-border-subtle bg-canvas px-3 text-sm text-ink">
+                  <select id="official-status-filter" value={selectedStatus} onChange={(e) => { setSelectedStatus(e.target.value); setPage(1); }} className="min-h-11 w-full rounded-xl border border-border-subtle bg-canvas px-3 text-sm text-ink">
                     <option value="all">{t("official.allStatuses")}</option>
                     <option value="ESCALATED_DM">{t("official.dmEscalatedFilter")}</option>
                     <option value="REOPENED_L2">{t("complaints.statusLabels.reopened_escalated")}</option>
@@ -875,7 +931,7 @@ export function OfficialPortalView({
                   <select
                     id="official-aging-preview"
                     value={simulateDays}
-                    onChange={(e) => setSimulateDays(Number(e.target.value))}
+                    onChange={(e) => { setSimulateDays(Number(e.target.value)); setPage(1); }}
                     className="min-h-11 rounded-xl border border-border-subtle bg-canvas px-3 text-sm text-ink"
                   >
                     <option value={0}>{t("official.agingToday")}</option>
@@ -890,145 +946,79 @@ export function OfficialPortalView({
             {overviewQuery.isLoading ? (
               <p className="py-10 text-center text-sm text-ink-secondary">{t("app.loading")}</p>
             ) : overviewQuery.isError && !data ? null : (
-              <div className="grid items-start gap-5 lg:grid-cols-12">
-                <div className="min-w-0 space-y-3 lg:col-span-6">
-                  {visibleCases.length === 0 ? (
+              <div className="overflow-hidden rounded-2xl border border-border-subtle bg-surface shadow-xs">
+                  {cases.length === 0 ? (
                     <Card>
                       <CardContent className="py-10 text-center text-sm text-ink-secondary">
                         {searchTerm ? t("official.noSearchResults") : t("official.emptyCases")}
                       </CardContent>
                     </Card>
                   ) : (
-                    visibleCases.map((item) => {
+                    cases.map((item) => {
                       const portalStatus = backendToPortalStatus(
                         item.status,
                         item.escalation_level ?? 0,
                       );
-                      const isSelected = selectedCaseId === item.case_id;
                       const isOpenStatus = item.status.toUpperCase() === "OPEN";
                       return (
-                        <Card
-                          key={item.case_id}
-                          className={cn(
-                            "transition-colors",
-                            isSelected && "border-primary ring-2 ring-primary/20",
-                          )}
-                        >
-                          <CardContent className="space-y-3 p-4">
-                            <h3 className="break-words text-base font-bold leading-relaxed text-ink">{item.issue_summary || formatServiceName(item.service)}</h3>
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-2">
-                                {item.rank ? (
-                                  <span className="rounded-md bg-surface-muted px-2 py-0.5 font-mono text-xs font-bold text-ink-secondary">
-                                    #{item.rank}
-                                  </span>
-                                ) : null}
-                                <span className="break-all font-mono text-sm font-medium text-ink-secondary">
-                                  {item.case_id}
-                                </span>
-                                <Badge variant={urgencyBadgeVariant(item.urgency)}>
-                                  {t("official.urgencyScore")} · {item.urgency ?? "—"} · {item.urgency_score != null ? `${item.urgency_score}/100` : "—"}
-                                </Badge>
-                                <Badge variant={getPortalStatusBadgeVariant(portalStatus)}>
-                                  {formatPortalStatusLabel(portalStatus, t)}
-                                </Badge>
-                                {(() => {
-                                  const cvMeta = getCitizenVerificationMeta(
-                                    item.metadata?.citizen_verification?.status,
-                                  );
-                                  return cvMeta ? (
-                                    <Badge variant={cvMeta.variant}>{t(cvMeta.labelKey)}</Badge>
-                                  ) : null;
-                                })()}
-                              </div>
-
-                              <Button
-                                size="sm"
-                                variant={isOpenStatus ? "primary" : "outline"}
-                                disabled={openCaseMutation.isPending && isSelected}
-                                onClick={() => handleOpenCase(item)}
-                              >
-                                <Eye className="h-4 w-4" aria-hidden="true" />
-                                <span>
-                                  {isOpenStatus ? t("official.openAndReview") : t("official.viewCase")}
-                                </span>
-                              </Button>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
-                              <Badge variant="primary">
-                                {item.department ?? "General Grievance Desk"}
+                        <article key={item.case_id} aria-labelledby={`title-${item.case_id}`}
+                          className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-border-subtle px-4 py-4 last:border-b-0 sm:px-6">
+                          <div className="min-w-0 flex-1 basis-64">
+                            <span className="font-mono text-xs font-semibold tracking-wide text-ink-secondary">{item.case_id}</span>
+                            <h3 id={`title-${item.case_id}`} className="mt-1 break-words text-base font-semibold leading-relaxed text-ink">
+                              {item.issue_summary || (item.service ? formatServiceName(item.service) : t("official.caseFile.complaint"))}
+                            </h3>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {item.urgency != null && (
+                              <Badge variant={urgencyBadgeVariant(item.urgency)}>
+                                {t("official.urgencyScore")} · {item.urgency}{item.urgency_score != null && ` · ${item.urgency_score}/100`}
                               </Badge>
-                              {item.assigned_queue ? (
-                                <Badge variant="default">
-                                  <Layers className="h-3 w-3" aria-hidden="true" />
-                                  <span>{item.assigned_queue}</span>
-                                </Badge>
-                              ) : null}
-                              {item.metadata?.assigned_official_id &&
-                              item.status.toUpperCase() === "REOPENED_L2" ? (
-                                <Badge variant="warning">
-                                  {t("official.returnedToResolverTag", {
-                                    id: item.metadata.assigned_official_id,
-                                  })}
-                                </Badge>
-                              ) : null}
-                              <Badge variant="default">{formatServiceName(item.service)}</Badge>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-4 text-xs text-ink-muted">
-                              {(() => {
-                                const createdInfo = computeCreatedDisplay(
-                                  item.created_at,
-                                  effectiveReferenceMs,
-                                  dateOnlyFmt,
-                                );
-                                if (!createdInfo) return null;
-                                return (
-                                  <span className="inline-flex items-center gap-1 font-medium text-ink-secondary">
-                                    <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
-                                    <span>
-                                      {t("official.createdWithDays", {
-                                        date: createdInfo.formattedDate,
-                                        days: createdInfo.daysPassed,
-                                      })}
-                                    </span>
-                                  </span>
-                                );
-                              })()}
-                              {item.ward_or_gp ? (
-                                <span className="inline-flex items-center gap-1">
-                                  <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                                  <span>{item.ward_or_gp}</span>
-                                </span>
-                              ) : null}
-                              {item.sla_hours ? (
-                                <span className="inline-flex items-center gap-1">
-                                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                                  <span>
-                                    {t("official.slaLabel")}: {item.sla_hours}h
-                                  </span>
-                                </span>
-                              ) : null}
-                              {item.unique_reporter_count ? (
-                                <CaseReportsButton caseId={item.case_id} count={item.unique_reporter_count} />
-                              ) : null}
-                            </div>
-                          </CardContent>
-                        </Card>
+                            )}
+                            <Badge variant={getPortalStatusBadgeVariant(portalStatus)}>{formatPortalStatusLabel(portalStatus, t)}</Badge>
+                          </div>
+                          <Button id={`open-${item.case_id}`} size="sm" variant="outline" aria-describedby={`title-${item.case_id}`}
+                            disabled={openCaseMutation.isPending} onClick={() => handleOpenCase(item)}>
+                            <Eye className="size-4" aria-hidden="true" />
+                            {t(isOpenStatus ? "official.openAndReview" : "official.viewCase")}
+                          </Button>
+                        </article>
                       );
                     })
                   )}
+                  {data && data.total > 0 && (
+                    <nav aria-label={t("official.queuePages")} className="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle bg-surface-muted/50 px-4 py-3 sm:px-6">
+                      <p aria-live="polite" className="text-sm text-ink-secondary">
+                        {t("official.pageRange", {
+                          page: data.page, pages: data.total_pages, first: (data.page - 1) * data.page_size + 1,
+                          last: Math.min(data.page * data.page_size, data.total), total: data.total,
+                        })}
+                      </p>
+                      <div className="flex gap-2">
+                        <Button variant="outline" size="sm" disabled={data.page <= 1} onClick={() => goToPage(data.page - 1)}>
+                          {t("official.previousPage")}
+                        </Button>
+                        <Button variant="outline" size="sm" disabled={data.page >= data.total_pages} onClick={() => goToPage(data.page + 1)}>
+                          {t("official.nextPage")}
+                        </Button>
+                      </div>
+                    </nav>
+                  )}
                 </div>
-
-                <div ref={caseDetailRef} className="min-w-0 scroll-mt-4 lg:col-span-6">
-                  {selectedCase ? (
+            )}
+            </> : (
+              <section className="mx-auto max-w-4xl space-y-3">
+                <Button ref={backButtonRef} variant="ghost" size="sm" className="scroll-mt-28" onClick={() => { setSelectedCaseId(null); setBanner(null); }}>
+                  <ArrowLeft className="size-4" aria-hidden="true" />{t("official.caseFile.back")}
+                </Button>
+                {caseDetailQuery.isError && <Alert tone="danger">{t("official.caseFile.loadError")} <Button size="sm" variant="ghost" onClick={() => void caseDetailQuery.refetch()}>{t("app.retry")}</Button></Alert>}
+                {selectedCase ? (
                     <Card className="border-primary/35">
                       <CardHeader className="space-y-2 border-b border-border-subtle bg-surface-muted/60">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <h2 className="break-all font-mono text-lg font-bold text-ink">
+                          <span className="break-all font-mono text-sm font-semibold text-ink-secondary">
                             {selectedCase.case_id}
-                          </h2>
+                          </span>
                           <Badge
                             variant={getPortalStatusBadgeVariant(
                               backendToPortalStatus(
@@ -1061,29 +1051,26 @@ export function OfficialPortalView({
                             </div>
                           );
                         })()}
-                        <p className="text-sm text-ink">
-                          {selectedCase.issue_summary || formatServiceName(selectedCase.service)}
-                        </p>
-                        <Button
-                          size="sm"
-                          className="self-start"
-                          variant="outline"
-                          disabled={
-                            (!isDmSession &&
-                              (selectedCase.status.toUpperCase() === "ESCALATED_DM" ||
-                                Boolean(selectedCase.metadata?.escalated_to_dm) ||
-                                Boolean(selectedCase.metadata?.dm_closed) ||
-                                Boolean(selectedCase.metadata?.reopen_locked))) ||
-                            agentAuditMutation.isPending
-                          }
-                          onClick={() => agentAuditMutation.mutate(selectedCase.case_id)}
-                        >
-                          <Sparkles className="h-4 w-4" aria-hidden="true" />
-                          <span>{t("official.followupAgentAuditBtn")}</span>
-                        </Button>
+                        <h2 className="break-words text-xl font-bold leading-snug text-ink sm:text-2xl">{title}</h2>
+
                       </CardHeader>
 
-                      <CardContent className="space-y-4 pt-4">
+                      <div className="flex flex-wrap gap-1 border-b border-border-subtle px-3 py-2" role="group" aria-label={t("official.caseFile.sections")}>
+                        {(["overview", "followups", "actions"] as const).map((section) => (
+                          <Button key={section} size="sm" variant={detailSection === section ? "secondary" : "ghost"}
+                            aria-pressed={detailSection === section} aria-controls="official-case-section" onClick={() => setDetailSection(section)}>
+                            {t(`official.caseFile.${section}`)}{section === "followups" && ` (${followupCount})`}
+                          </Button>
+                        ))}
+                      </div>
+                      <CardContent id="official-case-section" className="space-y-4 pt-5">
+                        {detailSection === "overview" && <>
+                        {original && original !== title && (
+                          <div className="space-y-1.5">
+                            <h3 className="text-sm font-semibold">{t("official.caseFile.statement")}</h3>
+                            <CaseText text={original} />
+                          </div>
+                        )}
                         <div className="grid gap-3 rounded-xl border border-border-subtle bg-canvas p-3 text-xs sm:grid-cols-2">
                           <div>
                             <p className="text-ink-muted">{t("official.assignedDesk")}</p>
@@ -1120,6 +1107,18 @@ export function OfficialPortalView({
                                 </span>
                               </p>
                             </div>
+                          {queueRank != null && <div>
+                            <p className="text-ink-muted">{t("official.caseFile.rank")}</p>
+                            <p className="font-semibold">#{queueRank}</p>
+                          </div>}
+                          {selectedCase.sla_hours != null && <div>
+                            <p className="text-ink-muted">{t("official.slaLabel")}</p>
+                            <p className="font-semibold">{t("official.report.hours", { count: selectedCase.sla_hours })}</p>
+                          </div>}
+                          {selectedCase.metadata?.assigned_official_id && <div>
+                            <p className="text-ink-muted">{t("official.caseFile.assignedOfficer")}</p>
+                            <p className="font-semibold">{selectedCase.metadata.assigned_official_id}</p>
+                          </div>}
                           {(() => {
                             const createdInfo = computeCreatedDisplay(
                               selectedCase.created_at,
@@ -1148,7 +1147,7 @@ export function OfficialPortalView({
                           <p className="font-medium text-ink-muted">{t("official.locationLabel")}</p>
                           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-subtle bg-canvas px-3 py-2">
                             <span className="text-ink">
-                              {selectedCase.ward_or_gp ?? "GPS Pin Only"}
+                              {selectedCase.ward_or_gp ?? (selectedCase.lat != null && selectedCase.lon != null ? t("official.report.gps") : "—")}
                               {selectedCase.lat != null && selectedCase.lon != null
                                 ? ` (${selectedCase.lat.toFixed(5)}, ${selectedCase.lon.toFixed(5)})`
                                 : ""}
@@ -1167,6 +1166,30 @@ export function OfficialPortalView({
                           </div>
                         </div>
 
+                        <CaseReportsButton caseId={selectedCase.case_id} count={selectedCase.unique_reporter_count ?? 1}
+                          canReview={isDmSession || !(selectedCase.status === "ESCALATED_DM" || selectedCase.metadata?.escalated_to_dm || selectedCase.metadata?.dm_closed || selectedCase.metadata?.reopen_locked)} />
+                        {selectedCase.metadata?.resolution_report ? (
+                          <div className="space-y-1.5 rounded-xl border border-success/40 bg-success-soft/30 p-3 text-xs">
+                            <p className="flex items-center gap-1.5 font-bold text-ink">
+                              <CheckCircle2 className="h-4 w-4 text-success" aria-hidden="true" />
+                              <span>{t("official.resolutionReportTitle")}</span>
+                            </p>
+                            <p className="whitespace-pre-line text-ink">
+                              {locale === "hi"
+                                ? selectedCase.metadata.resolution_report.report_hi ||
+                                  selectedCase.metadata.resolution_report.report_en
+                                : selectedCase.metadata.resolution_report.report_en ||
+                                  selectedCase.metadata.resolution_report.report_hi}
+                            </p>
+                          </div>
+                        ) : selectedCase.status.toUpperCase() === "CLOSED" ? (
+                          <div className="rounded-xl border border-info/30 bg-info-soft/30 px-3 py-2 text-xs text-info">
+                            {t("official.resolutionReportGenerating")}
+                          </div>
+                        ) : null}
+
+                        </>}
+                        {detailSection === "actions" && <>
                         <div className="space-y-1.5">
                           <label
                             htmlFor="official-resolution-notes"
@@ -1234,6 +1257,14 @@ export function OfficialPortalView({
                                 </Alert>
                               ) : null}
 
+                              <div className="rounded-xl bg-surface-muted p-3 text-sm">
+                                {Boolean(selectedCase.open_report_count) && (
+                                  <p>{t("official.report.beforeClose", { count: selectedCase.open_report_count ?? 0 })}</p>
+                                )}
+                                <CaseReportsButton key={selectedCase.case_id} caseId={selectedCase.case_id}
+                                  count={selectedCase.unique_reporter_count ?? 1} canReview={!blockedForDeptOfficer} />
+                              </div>
+
                               <div className="flex flex-wrap gap-2">
                                 <Button
                                   size="sm"
@@ -1280,6 +1311,7 @@ export function OfficialPortalView({
                                   disabled={
                                     blockedForDeptOfficer ||
                                     updateStatusMutation.isPending ||
+                                    (selectedCase.open_report_count ?? 0) > 0 ||
                                     notes.trim().length < 5
                                   }
                                   onClick={() =>
@@ -1340,26 +1372,6 @@ export function OfficialPortalView({
                           );
                         })()}
 
-                        {selectedCase.metadata?.resolution_report ? (
-                          <div className="space-y-1.5 rounded-xl border border-success/40 bg-success-soft/30 p-3 text-xs">
-                            <p className="flex items-center gap-1.5 font-bold text-ink">
-                              <CheckCircle2 className="h-4 w-4 text-success" aria-hidden="true" />
-                              <span>{t("official.resolutionReportTitle")}</span>
-                            </p>
-                            <p className="whitespace-pre-line text-ink">
-                              {locale === "hi"
-                                ? selectedCase.metadata.resolution_report.report_hi ||
-                                  selectedCase.metadata.resolution_report.report_en
-                                : selectedCase.metadata.resolution_report.report_en ||
-                                  selectedCase.metadata.resolution_report.report_hi}
-                            </p>
-                          </div>
-                        ) : selectedCase.status.toUpperCase() === "CLOSED" ? (
-                          <div className="rounded-xl border border-info/30 bg-info-soft/30 px-3 py-2 text-xs text-info">
-                            {t("official.resolutionReportGenerating")}
-                          </div>
-                        ) : null}
-
                         {selectedCase.metadata?.officer_notes &&
                         selectedCase.metadata.officer_notes.length > 0 ? (
                           <div className="space-y-1.5 border-t border-border-subtle pt-3">
@@ -1409,15 +1421,30 @@ export function OfficialPortalView({
                           </div>
                         ) : null}
 
-                        <div className="space-y-2.5 border-t border-border-subtle pt-3">
-                          <label
-                            htmlFor="official-followup-prompt"
-                            className="flex items-center gap-1.5 text-xs font-bold text-ink"
-                          >
-                            <MessageSquarePlus className="h-4 w-4 text-primary" aria-hidden="true" />
-                            <span>{t("official.followupSectionTitle")}</span>
-                          </label>
-
+                        </>}
+                        {detailSection === "followups" && <>
+                        <FollowupHistory followups={selectedCase.followups} legacyReplies={legacyReplies} locale={locale} />
+                        <details className="rounded-xl border border-border-subtle p-4">
+                          <summary className="cursor-pointer font-semibold text-primary">{t("official.followupSectionTitle")}</summary>
+                          <div className="mt-4 space-y-3">
+                        <Button
+                          size="sm"
+                          className="self-start"
+                          variant="outline"
+                          disabled={
+                            (!isDmSession &&
+                              (selectedCase.status.toUpperCase() === "ESCALATED_DM" ||
+                                Boolean(selectedCase.metadata?.escalated_to_dm) ||
+                                Boolean(selectedCase.metadata?.dm_closed) ||
+                                Boolean(selectedCase.metadata?.reopen_locked))) ||
+                            agentAuditMutation.isPending
+                          }
+                          onClick={() => agentAuditMutation.mutate(selectedCase.case_id)}
+                        >
+                          <Sparkles className="h-4 w-4" aria-hidden="true" />
+                          <span>{t("official.followupAgentAuditBtn")}</span>
+                        </Button>
+                          <label className="block text-sm font-semibold" htmlFor="official-followup-prompt">{t("official.caseFile.request")}</label>
                           <div className="flex flex-wrap gap-1.5">
                             {[
                               t("official.followupPresetPhoto"),
@@ -1471,66 +1498,13 @@ export function OfficialPortalView({
 
                           </div>
 
-                          {selectedCase.followups && selectedCase.followups.length > 0 ? (
-                            <div className="space-y-2 pt-2">
-                              <p className="text-xs font-bold text-ink">
-                                {t("official.followupHistoryTitle")}
-                              </p>
-                              <ul className="space-y-2">
-                                {selectedCase.followups.map((fup) => (
-                                  <li
-                                    key={fup.request_id}
-                                    className="space-y-1 rounded-xl border border-border-subtle bg-canvas p-2.5 text-xs"
-                                  >
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                      <Badge
-                                        variant={
-                                          fup.status === "FULFILLED" ? "success" : "warning"
-                                        }
-                                      >
-                                        {fup.status === "FULFILLED"
-                                          ? t("official.followupFulfilled")
-                                          : t("official.followupPending")}
-                                      </Badge>
-                                      <span className="font-mono text-[10px] text-ink-muted">
-                                        {fup.requested_by} · {fup.request_id}
-                                      </span>
-                                    </div>
-                                    <p className="font-medium text-ink">
-                                      {locale === "hi" ? fup.prompt_hi || fup.prompt : fup.prompt}
-                                    </p>
-                                    {fup.citizen_reply_text ? (
-                                      <p className="rounded-lg bg-surface p-2 text-ink-secondary">
-                                        {fup.citizen_reply_text}
-                                      </p>
-                                    ) : null}
-                                    {fup.citizen_attachments.length > 0 ? (
-                                      <div className="flex flex-wrap gap-1.5 pt-1">
-                                        {fup.citizen_attachments.map((att, idx) => (
-                                          <Badge key={`${idx}-${att.filename ?? "att"}`} variant="info">
-                                            <FileText className="h-3 w-3" aria-hidden="true" />
-                                            <span>{att.filename ?? att.media_type ?? "file"}</span>
-                                          </Badge>
-                                        ))}
-                                      </div>
-                                    ) : null}
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          ) : null}
-                        </div>
+                          </div>
+                        </details>
+                        </>}
                       </CardContent>
                     </Card>
-                  ) : (
-                    <Card>
-                      <CardContent className="py-12 text-center text-sm text-ink-secondary">
-                        {t("official.selectPrompt")}
-                      </CardContent>
-                    </Card>
-                  )}
-                </div>
-              </div>
+                  ) : caseDetailQuery.isLoading && <p role="status">{t("app.loading")}</p>}
+              </section>
             )}
           </div>
         ) : activeTab === "dm_audit" ? (

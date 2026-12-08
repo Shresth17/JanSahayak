@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import { z } from "zod";
+import { briefComplaintTitle } from "@/core/official/complaintText";
 import { AppError } from "@/core/api/errors";
 import { evaluateDemoGuard } from "@/core/config/env";
-import { scrubStringPii } from "@/core/privacy/scrubber";
+import { CaseReportsSchema } from "@/core/api/caseReports";
+import { assertMockReportsClosed, mockCaseReports } from "./mock/caseReports";
 import type { OfficialSession } from "./officialAuth";
 import { emitStoreSseEvent, getMockStore } from "./mock/db";
 import {
@@ -98,6 +100,9 @@ async function fetchBackendJson<T>(url: string, init?: RequestInit): Promise<T> 
       } catch {
         // Use HTTP status fallback
       }
+      if (res.status === 409 && detail === "LINKED_REPORTS_OPEN") {
+        throw new AppError({ status: 409, code: detail, messageKey: "complaints.linkedReportsOpen" });
+      }
       throw new AppError({
         status: res.status >= 500 ? 502 : res.status,
         code: "UPSTREAM_ERROR",
@@ -126,20 +131,18 @@ function toBackendStatusFromPortal(portalStatus: string): OfficialStatusValue {
   return "OPEN";
 }
 
-function buildMockOverview(params: { department?: string; status?: string }) {
-  const store = getMockStore();
-  const byDepartment: Record<string, number> = {};
-  const byUrgency: Record<string, number> = { P0: 0, P1: 0, P2: 0, P3: 0 };
+const QUEUE_PAGE_SIZE = 20;
+type QueueFilters = { department?: string; status?: string; search?: string; page?: number };
 
-  const allCases: AgentOfficialCase[] = Array.from(store.tickets.values()).map((entry, idx) => {
-    const d = entry.detail;
+function mockMasterCases(): AgentOfficialCase[] {
+  const cases = new Map<string, AgentOfficialCase>();
+  for (const { detail: d } of getMockStore().tickets.values()) {
+    const id = d.masterIncidentId ?? d.trackingId;
+    if (cases.has(id)) continue;
     const deptLabel = d.primaryDepartment.label;
-    byDepartment[deptLabel] = (byDepartment[deptLabel] ?? 0) + 1;
     const urg = d.reopened ? "P1" : "P2";
-    byUrgency[urg] = (byUrgency[urg] ?? 0) + 1;
-
-    return {
-      case_id: d.masterIncidentId ?? d.trackingId,
+    cases.set(id, {
+      case_id: id,
       department: deptLabel,
       service: d.secondaryDepartments[0]?.label ?? "General Civic Service",
       issue_summary: d.summary ?? `Citizen complaint ${d.trackingId}`,
@@ -152,9 +155,22 @@ function buildMockOverview(params: { department?: string; status?: string }) {
       assigned_queue: `${deptLabel.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_DESK`,
       created_at: d.createdAt,
       updated_at: d.timeline[d.timeline.length - 1]?.at ?? d.createdAt,
-      rank: idx + 1,
-    };
-  });
+    });
+  }
+  return [...cases.values()];
+}
+
+function buildMockOverview(params: QueueFilters) {
+  const allCases = mockMasterCases();
+  const byDepartment: Record<string, number> = {};
+  const byUrgency: Record<string, number> = { P0: 0, P1: 0, P2: 0, P3: 0 };
+  for (const item of allCases) {
+    const department = item.department ?? "";
+    byDepartment[department] = (byDepartment[department] ?? 0) + 1;
+    const tier = String(item.urgency);
+    byUrgency[tier] = (byUrgency[tier] ?? 0) + 1;
+  }
+  const search = params.search?.trim().toLowerCase();
 
   const filtered = allCases.filter((c) => {
     if (params.department && (c.department ?? "").toLowerCase() !== params.department.toLowerCase()) {
@@ -163,10 +179,21 @@ function buildMockOverview(params: { department?: string; status?: string }) {
     if (params.status && c.status.toUpperCase() !== params.status.toUpperCase()) {
       return false;
     }
-    return true;
-  });
+    return !search || [c.case_id, c.issue_summary, c.department, c.service, c.ward_or_gp]
+      .some((value) => value?.toLowerCase().includes(search));
+  }).sort((a, b) =>
+    Number(a.status === "CLOSED") - Number(b.status === "CLOSED") ||
+    (b.urgency_score ?? 0) - (a.urgency_score ?? 0) ||
+    (b.unique_reporter_count ?? 1) - (a.unique_reporter_count ?? 1) ||
+    (b.updated_at ?? "").localeCompare(a.updated_at ?? "") || a.case_id.localeCompare(b.case_id)
+  );
+  const totalPages = Math.max(1, Math.ceil(filtered.length / QUEUE_PAGE_SIZE));
+  const page = Math.min(params.page ?? 1, totalPages);
+  const offset = (page - 1) * QUEUE_PAGE_SIZE;
 
   return {
+    page, page_size: QUEUE_PAGE_SIZE, total: filtered.length, total_pages: totalPages,
+    under_review_count: filtered.filter((item) => item.status === "IN_PROGRESS").length,
     mode: "mock" as const,
     dashboard: {
       total_master_cases: allCases.length,
@@ -176,11 +203,11 @@ function buildMockOverview(params: { department?: string; status?: string }) {
       ).length,
       dm_escalated_cases: allCases.filter((c) => c.status === "ESCALATED_DM").length,
       p0_incidents: 0,
-      total_dispatches: allCases.length,
+      total_dispatches: getMockStore().tickets.size,
       by_department: byDepartment,
       by_urgency: byUrgency,
     },
-    cases: filtered,
+    cases: filtered.slice(offset, offset + QUEUE_PAGE_SIZE).map((item, i) => ({ ...item, rank: offset + i + 1 })),
     p0_incidents: [],
     hitl_queue: [],
     dm_audit_feed: [],
@@ -188,17 +215,30 @@ function buildMockOverview(params: { department?: string; status?: string }) {
   };
 }
 
-export async function getOfficialOverview(params: {
-  department?: string;
-  status?: string;
-  simulateDays?: number;
-}) {
+function queueEntry(item: AgentOfficialCase) {
+  return {
+    case_id: item.case_id,
+    issue_summary: briefComplaintTitle(item.issue_summary),
+    rank: item.rank,
+    department: item.department,
+    service: item.service,
+    ward_or_gp: item.ward_or_gp,
+    status: item.status,
+    escalation_level: item.escalation_level,
+    urgency: item.urgency,
+    urgency_score: item.urgency_score,
+  };
+}
+
+export async function getOfficialOverview(params: QueueFilters & { simulateDays?: number }) {
   const { mode, apiBaseUrl } = requireAgentBaseUrl();
   if (mode === "mock") {
-    return buildMockOverview(params);
+    const overview = buildMockOverview(params);
+    return { ...overview, cases: overview.cases.map(queueEntry) };
   }
 
-  const sp = new URLSearchParams({ limit: "200" });
+  const sp = new URLSearchParams({ page: String(params.page ?? 1), limit: String(QUEUE_PAGE_SIZE), summary_only: "true" });
+  if (params.search) sp.set("search", params.search);
   if (params.department) sp.set("department", params.department);
   if (params.status) sp.set("status", params.status);
   if (params.simulateDays && params.simulateDays > 0) {
@@ -207,7 +247,7 @@ export async function getOfficialOverview(params: {
 
   const [dashboard, casesRes, hitlRes, auditRes] = await Promise.all([
     fetchBackendJson<Record<string, unknown>>(`${apiBaseUrl}/api/v1/official/dashboard`),
-    fetchBackendJson<{ cases: unknown[]; p0_incidents?: unknown[] }>(
+    fetchBackendJson<{ cases: unknown[]; page: number; page_size: number; total: number; total_pages: number; under_review_count: number; p0_incidents: unknown[] }>(
       `${apiBaseUrl}/api/v1/official/cases?${sp.toString()}`,
     ),
     fetchBackendJson<{ count?: number; items?: unknown[] }>(
@@ -226,7 +266,9 @@ export async function getOfficialOverview(params: {
   return {
     mode,
     dashboard,
-    cases,
+    cases: cases.map(queueEntry),
+    page: casesRes.page, page_size: casesRes.page_size, total: casesRes.total,
+    total_pages: casesRes.total_pages, under_review_count: casesRes.under_review_count,
     p0_incidents: casesRes.p0_incidents ?? [],
     hitl_queue: hitlRes.items ?? [],
     dm_audit_feed: auditRes.dm_audit_feed ?? [],
@@ -234,33 +276,65 @@ export async function getOfficialOverview(params: {
   };
 }
 
-export async function getOfficialCaseReports(caseId: string, session: OfficialSession) {
-  const { mode, apiBaseUrl } = requireAgentBaseUrl();
-  if (mode === "mock") {
-    const records = Array.from(getMockStore().tickets.values()).filter(
-      (record) => record.detail.trackingId === caseId || record.detail.masterIncidentId === caseId,
-    );
-    const first = records[0];
-    if (!first) throw new AppError({ status: 404, code: "NOT_FOUND", messageKey: "errors.notFound" });
-    if (session.role === "DEPARTMENT_OFFICER" && first.detail.primaryDepartment.label.toLowerCase() !== session.department.toLowerCase()) {
-      throw new AppError({ status: 403, code: "FORBIDDEN", messageKey: "errors.forbidden" });
-    }
-    return { reports: records.filter((r) => r.detail.summary).map((r, index) => ({
-      summary: scrubStringPii(r.detail.summary!), kind: index === 0 ? "original" : "merged", created_at: r.detail.createdAt,
-    })) };
-  }
-  const remote = AgentOfficialCaseSchema.parse(await fetchBackendJson<unknown>(
-    `${apiBaseUrl}/api/v1/official/cases/${encodeURIComponent(caseId)}`,
-  ));
+function checkCaseDepartment(department: string | null | undefined, session: OfficialSession) {
   if (session.role === "DEPARTMENT_OFFICER" &&
-    (remote.department ?? "").trim().toLowerCase() !== session.department.trim().toLowerCase()) {
+      department?.trim().toLowerCase() !== session.department.trim().toLowerCase()) {
     throw new AppError({ status: 403, code: "FORBIDDEN", messageKey: "errors.forbidden" });
   }
-  return z.object({ reports: z.array(z.object({
-    summary: z.string(), kind: z.enum(["original", "merged", "recurrence"]), created_at: z.string(),
-  })) }).parse(await fetchBackendJson<unknown>(
-    `${apiBaseUrl}/api/v1/official/cases/${encodeURIComponent(caseId)}/reports`,
-  ));
+}
+
+async function getAuthorizedAgentCase(url: string, session: OfficialSession) {
+  const remote = AgentOfficialCaseSchema.parse(await fetchBackendJson<unknown>(url));
+  checkCaseDepartment(remote.department, session);
+  return remote;
+}
+
+export async function getOfficialCaseDetail(caseId: string, session: OfficialSession, simulateDays = 0) {
+  const { mode, apiBaseUrl } = requireAgentBaseUrl();
+  if (mode === "mock") {
+    const item = mockMasterCases().find((c) => c.case_id === caseId);
+    if (!item) throw new AppError({ status: 404, code: "NOT_FOUND", messageKey: "errors.notFound" });
+    checkCaseDepartment(item.department, session);
+    return { ...item, open_report_count: mockCaseReports(caseId).filter((r) => r.kind === "merged" && !r.closed_at).length };
+  }
+  const url = new URL(`${apiBaseUrl}/api/v1/official/cases/${encodeURIComponent(caseId)}`);
+  if (simulateDays > 0) url.searchParams.set("simulate_days", String(simulateDays));
+  return getAuthorizedAgentCase(url.toString(), session);
+}
+
+function authorizedMockReports(caseId: string, session: OfficialSession) {
+  const reports = mockCaseReports(caseId);
+  const first = reports[0];
+  if (!first) throw new AppError({ status: 404, code: "NOT_FOUND", messageKey: "errors.notFound" });
+  checkCaseDepartment(first.details.department, session);
+  return reports;
+}
+
+export async function getOfficialCaseReports(caseId: string, session: OfficialSession) {
+  const { mode, apiBaseUrl } = requireAgentBaseUrl();
+  if (mode === "mock") return { reports: authorizedMockReports(caseId, session) };
+  const url = `${apiBaseUrl}/api/v1/official/cases/${encodeURIComponent(caseId)}`;
+  await getAuthorizedAgentCase(url, session);
+  return CaseReportsSchema.parse(await fetchBackendJson<unknown>(`${url}/reports`));
+}
+
+export async function closeOfficialCaseReport(caseId: string, reportId: string, session: OfficialSession) {
+  const { mode, apiBaseUrl } = requireAgentBaseUrl();
+  if (mode === "mock") {
+    const report = authorizedMockReports(caseId, session).find((r) => r.report_id === reportId && r.kind === "merged");
+    if (!report) throw new AppError({ status: 404, code: "NOT_FOUND", messageKey: "errors.notFound" });
+    if (!report.closed_at) {
+      getMockStore().reportClosures.set(reportId, { closed_at: new Date().toISOString(), closed_by: session.operator_id });
+    }
+    return { report_id: reportId, closed: true };
+  }
+  const url = `${apiBaseUrl}/api/v1/official/cases/${encodeURIComponent(caseId)}`;
+  await getAuthorizedAgentCase(url, session);
+  return fetchBackendJson(`${url}/reports/${encodeURIComponent(reportId)}/close`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ operator_id: session.operator_id, actor_role: session.role }),
+  });
 }
 
 function updateMockCaseStatus(
@@ -289,6 +363,7 @@ function updateMockCaseStatus(
     });
   }
 
+  if (nextStatus === "CLOSED") assertMockReportsClosed(record.detail.masterIncidentId ?? record.detail.trackingId);
   const prevBackendStatus = toBackendStatusFromPortal(record.detail.status);
   const nowIso = new Date().toISOString();
   const normalized = normalizeTicketStatus({
@@ -331,18 +406,12 @@ function updateMockCaseStatus(
   };
 }
 
-export async function openOfficialCase(caseId: string, operatorId = "official-desk-1") {
+export async function openOfficialCase(caseId: string, session: OfficialSession) {
+  const operatorId = session.operator_id;
   const { mode, apiBaseUrl } = requireAgentBaseUrl();
   if (mode === "mock") {
-    const store = getMockStore();
-    let currentPortalStatus = "routed";
-    for (const v of store.tickets.values()) {
-      if (v.detail.trackingId === caseId || v.detail.masterIncidentId === caseId) {
-        currentPortalStatus = v.detail.status;
-        break;
-      }
-    }
-    if (toBackendStatusFromPortal(currentPortalStatus) === "OPEN") {
+    const existing = await getOfficialCaseDetail(caseId, session);
+    if (existing.status === "OPEN") {
       return updateMockCaseStatus(
         caseId,
         "IN_PROGRESS",
@@ -350,23 +419,10 @@ export async function openOfficialCase(caseId: string, operatorId = "official-de
         "Opened by official desk for review",
       );
     }
-    const overview = buildMockOverview({});
-    const existing = overview.cases.find((c) => c.case_id === caseId);
-    if (!existing) {
-      throw new AppError({
-        status: 404,
-        code: "NOT_FOUND",
-        messageKey: "errors.notFound",
-        message: `Case ${caseId} not found`,
-      });
-    }
     return { case: existing, transitionedToReview: false };
   }
 
-  const rawCase = await fetchBackendJson<unknown>(
-    `${apiBaseUrl}/api/v1/official/cases/${encodeURIComponent(caseId)}`,
-  );
-  let parsedCase = AgentOfficialCaseSchema.parse(rawCase);
+  let parsedCase = await getOfficialCaseDetail(caseId, session);
   let transitionedToReview = false;
 
   if (parsedCase.status.toUpperCase() === "OPEN") {

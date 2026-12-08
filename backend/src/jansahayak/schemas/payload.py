@@ -112,6 +112,11 @@ class CaseStatusUpdateRequest(BaseModel):
         return self
 
 
+class ReportClosureRequest(BaseModel):
+    operator_id: str = Field(min_length=1)
+    actor_role: Literal["DEPARTMENT_OFFICER", "DM", "ADMIN"]
+
+
 class OfficialNoteRequest(BaseModel):
     operator_id: str = "official"
     actor_role: Literal["DEPARTMENT_OFFICER", "DM", "ADMIN"] = "DEPARTMENT_OFFICER"

@@ -14,6 +14,9 @@ export async function GET(req: NextRequest) {
     const session = requireOfficialSession(req);
     const requestedDept = req.nextUrl.searchParams.get("department") ?? undefined;
     const status = req.nextUrl.searchParams.get("status") ?? undefined;
+    const requestedPage = Number(req.nextUrl.searchParams.get("page") ?? 1);
+    const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+    const search = req.nextUrl.searchParams.get("search")?.trim();
     const rawDays = Number(req.nextUrl.searchParams.get("simulate_days") ?? "0");
     const simulateDays = Number.isFinite(rawDays) && rawDays > 0 ? Math.min(365, Math.floor(rawDays)) : 0;
     const scopedDept =
@@ -22,7 +25,7 @@ export async function GET(req: NextRequest) {
         : requestedDept && requestedDept !== "all"
           ? requestedDept
           : undefined;
-    const data = await getOfficialOverview({ department: scopedDept, status, simulateDays });
+    const data = await getOfficialOverview({ department: scopedDept, status, simulateDays, page, search });
     return NextResponse.json(data);
   } catch (err) {
     return errorJsonResponse(err);
