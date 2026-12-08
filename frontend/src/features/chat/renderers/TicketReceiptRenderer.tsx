@@ -113,6 +113,15 @@ export function TicketReceiptRenderer({
         ) : null}
       </div>
 
+      {part.decision && <details className="rounded-lg border border-border-subtle p-3 text-sm">
+        <summary className="cursor-pointer font-semibold">{locale === "hi" ? "यह फैसला कैसे हुआ?" : "How was this decided?"}</summary>
+        <p>{part.decision.human_verified ? (locale === "hi" ? "अधिकारी ने जाँच की।" : "An officer reviewed this report.") :
+          (locale === "hi" ? "एआई और विभाग के नियमों से विभाग चुना गया।" : "AI and routing rules selected the desk.")}</p>
+        <p>{locale === "hi" ? "जाँचे गए माध्यम" : "Sources checked"} · {part.decision.modalities.map(m => locale === "hi" ? ({audio:"आवाज़",vision:"फ़ोटो या दस्तावेज़",text:"लिखित संदेश"}[m] ?? m) : m).join(", ")}</p>
+        <p>{locale === "hi" ? "छिपाई गई निजी जानकारी" : "Personal details masked"} · {part.decision.pii_masked} · {locale === "hi" ? "पहचान सुरक्षित कोड में रखी गई" : "Identity stored as a hash"}</p>
+        <p>{locale === "hi" ? "मिली विसंगतियाँ" : "Conflicts checked"} · {part.decision.conflicts_checked}</p>
+        {Object.values(part.decision.severity ?? {}).filter(f => f.quote).map(f => <p key={f.quote}>“{f.quote}” · {f.points}</p>)}
+      </details>}
       {etaLabel ? (
         <div className="text-xs text-ink-secondary">
           <span className="font-semibold">{t("chat.cards.etaLabel")}:</span> {etaLabel}

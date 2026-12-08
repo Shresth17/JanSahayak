@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from jansahayak.adapters.base import AdapterBundle
+from jansahayak.rules.severity import decision_evidence
 from jansahayak.config import Settings
 from jansahayak.rules.ontology import get_dynamic_radar_radius
 from jansahayak.state import AgentState
@@ -221,6 +222,8 @@ def make_create_case_node(repo: CaseRepository):
             daily_urgency_increment=float(triage.get("daily_urgency_increment") or 0.0),
             escalation_reason=triage.get("escalation_reason"),
             metadata={
+                "severity": triage.get("severity_signals", {}),
+                "decision": decision_evidence(state),
                 "landmark": canonical.get("landmark"),
                 "languages": canonical.get("detected_languages"),
                 "channel": state.get("channel"),

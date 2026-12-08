@@ -9,6 +9,8 @@ from langgraph.types import interrupt
 from pydantic import ValidationError
 
 from jansahayak.adapters.base import AdapterBundle
+from jansahayak.rules.severity import ground_triage, assess
+from jansahayak.privacy import mask_pii
 from jansahayak.config import Settings
 from jansahayak.schemas.triage import TriageOutput
 from jansahayak.state import AgentState
@@ -29,11 +31,13 @@ def make_semantic_triage_node(adapters: AdapterBundle):
             attempt=attempt,
         )
 
+        raw_json = mask_pii(raw_json)[0]
         try:
             parsed = TriageOutput.model_validate_json(raw_json)
+            grounded = ground_triage(parsed.model_dump(), state)
             return {
                 "triage_raw_json": raw_json,
-                "triage_output": parsed.model_dump(),
+                "triage_output": grounded,
                 "triage_error": None,
                 "audit_log": [
                     {
@@ -42,10 +46,10 @@ def make_semantic_triage_node(adapters: AdapterBundle):
                         "attempt": attempt,
                         "department": parsed.department,
                         "service": parsed.service,
-                        "confidence": parsed.confidence,
-                        "urgency": parsed.urgency,
-                        "urgency_score": parsed.urgency_score,
-                        "daily_urgency_increment": parsed.daily_urgency_increment,
+                        "confidence": grounded["confidence"],
+                        "urgency": grounded["urgency"],
+                        "urgency_score": grounded["urgency_score"],
+                        "daily_urgency_increment": grounded["daily_urgency_increment"],
                     }
                 ],
             }
@@ -107,6 +111,7 @@ def make_hitl_triage_node(repo: CaseRepository):
 
         triage_dict = payload.get("triage_json") if isinstance(payload, dict) else {}
         parsed = TriageOutput.model_validate(triage_dict)
+        parsed.severity_signals = assess((state.get("canonical") or {}).get("merged_description", ""))
 
         repo.log_triage_correction(
             thread_id=str(state.get("thread_id")),

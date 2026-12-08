@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS case_reports (
     details JSONB,
     closed_at TIMESTAMPTZ,
     closed_by TEXT,
+    review_started_at TIMESTAMPTZ,
+    review_started_by TEXT,
+    resolution_notes TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (case_id, report_id)
 );

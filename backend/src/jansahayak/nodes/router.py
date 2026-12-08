@@ -8,6 +8,7 @@ from langgraph.types import Send
 
 from jansahayak.adapters.base import AdapterBundle
 from jansahayak.config import Settings
+from jansahayak.guardrails import clean_input
 from jansahayak.privacy import compute_citizen_hash
 from jansahayak.schemas.payload import AudioInput, VisionInput
 from jansahayak.state import AgentState
@@ -31,6 +32,20 @@ def make_privacy_router_node(settings: Settings):
         is_delta_turn = turn > 1 and delta is not None
         inspect_source = delta if is_delta_turn else raw
 
+        flags = set(state.get("guardrail_flags") or [])
+        count = state.get("redactions") or 0
+        if is_delta_turn:
+            count += int(inspect_source.pop("_masked", 0))
+            if inspect_source.pop("_filtered", False):
+                flags.add("instruction_filtered")
+        for field in ("text", "ward_or_gp", "landmark", "conflict_explanation"):
+            if inspect_source.get(field):
+                value, flagged, n = clean_input(inspect_source[field])
+                inspect_source[field] = value
+                count += n
+                if flagged:
+                    flags.add("instruction_filtered")
+
         modalities: list[str] = []
         if inspect_source.get("audio"):
             modalities.append("audio")
@@ -44,6 +59,9 @@ def make_privacy_router_node(settings: Settings):
             "citizen_hash": citizen_hash,
             "channel": str(raw.get("channel") or "user_portal"),
             "raw_payload": raw,
+            "delta_payload": delta,
+            "guardrail_flags": sorted(flags),
+            "redactions": count,
             "active_modalities": modalities,
             # Clear prior turn's modality extractions so subsequent turns process delta-only results cleanly.
             "audio_result": None,

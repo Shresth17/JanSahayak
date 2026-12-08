@@ -126,10 +126,14 @@ export function authenticateOfficialLogin(
     });
   }
 
-  const expected = getExpectedPasscode();
+  const production = process.env.NODE_ENV === "production" && process.env.ALLOW_DEMO_IN_PROD !== "true";
+  const accounts = production ? z.record(z.string(), z.object({ passcode:z.string().min(8), department:z.string().min(1) }))
+    .parse(JSON.parse(process.env.OFFICIAL_ACCOUNTS_JSON || "{}")) : {};
+  const account = accounts[input.operator_id];
+  const expected = production ? account?.passcode ?? "" : getExpectedPasscode();
   const gotBuf = Buffer.from(input.passcode, "utf8");
   const expBuf = Buffer.from(expected, "utf8");
-  const valid = gotBuf.length === expBuf.length && crypto.timingSafeEqual(gotBuf, expBuf);
+  const valid = (!production || Boolean(account && (!input.department || input.department === account.department))) && gotBuf.length === expBuf.length && crypto.timingSafeEqual(gotBuf, expBuf);
 
   if (!valid) {
     const count = existing && existing.resetAt > now ? existing.count + 1 : 1;
@@ -145,7 +149,7 @@ export function authenticateOfficialLogin(
   rates.delete(key);
   return createOfficialToken({
     operatorId: input.operator_id,
-    department: input.department,
+    department: account?.department ?? input.department,
   });
 }
 

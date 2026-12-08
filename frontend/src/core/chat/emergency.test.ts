@@ -13,7 +13,7 @@ describe("emergency hints", () => {
     expect(hasEmergencyHint(text)).toBe(true);
   });
 
-  it.each(["The streetlight has not worked for a week", "नाली की सफाई नहीं हुई", "The power is out"])(
+  it.each(["The streetlight has not worked for a week", "नाली की सफाई नहीं हुई", "The power is out", "No fire, just a broken streetlight", "A fire safety poster", "आग नहीं लगी है"])(
     "does not flag routine text: %s", (text) => expect(hasEmergencyHint(text)).toBe(false),
   );
 });

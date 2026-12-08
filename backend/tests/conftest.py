@@ -136,6 +136,7 @@ def build_test_service(monkeypatch: pytest.MonkeyPatch, tmp_path: Any):
         db_path = db_file or str(tmp_path / "test_jansahayak.db")
         settings = Settings(
             app_env="test",
+            backend_service_token="synthetic-test-credential",
             citizen_hmac_secret="test-secret-32-bytes-minimum-key",
             db_backend="sqlite",
             sqlite_db_path=db_path,
@@ -194,8 +195,11 @@ def build_test_service(monkeypatch: pytest.MonkeyPatch, tmp_path: Any):
                     "hazard_score": 0.2,
                     "hazard_category": None,
                 }
-                return _FakeHTTPResp({"message": {"content": json_lib.dumps(v)}})
+                return _FakeHTTPResp({"message": {"content": json_lib.dumps({"is_civic_image": True, "is_safe_content": True, **v})}})
 
+            # Decode the citizen evidence envelope as the provider would.
+            import html
+            messages[-1]["content"] = html.unescape(messages[-1]["content"].replace("<citizen_report_data>", "").replace("</citizen_report_data>", ""))
             # Triage LLM call
             if triage_override_fn is not None:
                 raw_out = triage_override_fn(messages[-1]["content"])
@@ -251,3 +255,10 @@ def build_test_service(monkeypatch: pytest.MonkeyPatch, tmp_path: Any):
         return JanSahayakService(settings=settings, adapters=adapters, repo=repo)
 
     return _factory
+
+
+def portal_client(service):
+    from fastapi.testclient import TestClient
+    from jansahayak.api.app import create_app
+    return TestClient(create_app(service), headers={"Authorization": "Bearer " + service.settings.backend_service_token,
+                                                   "x-portal-role": "ADMIN"})

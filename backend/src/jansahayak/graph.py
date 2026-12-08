@@ -66,6 +66,7 @@ def build_jansahayak_graph(
     builder.add_node("fake_closure", make_fake_closure_node(settings, repo))
     builder.add_node("create_case", make_create_case_node(repo))
 
+    builder.add_node("triage_ready", lambda state: {})
     builder.add_node("hitl_operator", make_hitl_operator_node(repo))
     builder.add_node("rules_engine", make_rules_engine_node(repo))
     builder.add_node("dispatch_analytics", make_dispatch_analytics_node(repo))
@@ -86,7 +87,9 @@ def build_jansahayak_graph(
     completeness_router = make_completeness_router(settings)
 
     def route_after_fusion(state: AgentState) -> str:
-        if hazard_router(state) == "p0_fast_path":
+        if state.get("redirect_card"):
+            return "redirect"
+        if "instruction_filtered" not in (state.get("guardrail_flags") or []) and hazard_router(state) == "p0_fast_path":
             return "p0_fast_path"
         return completeness_router(state)
 
@@ -94,6 +97,7 @@ def build_jansahayak_graph(
         "cross_modal_fusion",
         route_after_fusion,
         {
+            "redirect": END,
             "p0_fast_path": "p0_fast_path",
             "active_clarification": "active_clarification",
             "semantic_triage": "semantic_triage",
@@ -111,7 +115,7 @@ def build_jansahayak_graph(
         "semantic_triage",
         make_json_validation_router(settings),
         {
-            "geo_semantic_radar": "geo_semantic_radar",
+            "geo_semantic_radar": "triage_ready",
             "self_correction": "self_correction",
             "hitl_triage": "hitl_triage",
         },
@@ -132,16 +136,10 @@ def build_jansahayak_graph(
 
     # D_Conf -> Node 6 (Rules Engine) or Node 5 (HITL Operator Interrupt)
     conf_router = make_confidence_gate_router(settings)
+    builder.add_conditional_edges("triage_ready", conf_router, {"rules_engine": "geo_semantic_radar", "hitl_operator": "hitl_operator"})
+    builder.add_edge("hitl_operator", "geo_semantic_radar")
     for case_node in ("fold_case", "fake_closure", "create_case"):
-        builder.add_conditional_edges(
-            case_node,
-            conf_router,
-            {
-                "rules_engine": "rules_engine",
-                "hitl_operator": "hitl_operator",
-            },
-        )
-    builder.add_edge("hitl_operator", "rules_engine")
+        builder.add_edge(case_node, "rules_engine")
 
     # Node 6 -> Node 7 -> End
     builder.add_edge("rules_engine", "dispatch_analytics")

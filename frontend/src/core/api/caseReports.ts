@@ -8,6 +8,9 @@ export const CaseReportsSchema = z.object({
     created_at: z.string(),
     closed_at: z.string().nullable(),
     closed_by: z.string().nullable(),
+    review_started_at: z.string().nullish(),
+    review_started_by: z.string().nullish(),
+    resolution_notes: z.string().nullish(),
     details: z.object({
       attachments: z.array(z.object({ type: z.enum(["photo", "audio", "video", "document"]), name: z.string().optional() })).optional(),
       ticket_id: z.string().optional(),
@@ -30,3 +33,5 @@ export const CaseReportsSchema = z.object({
     }).nullable(),
   })),
 });
+
+export type CaseReport = z.infer<typeof CaseReportsSchema>["reports"][number];

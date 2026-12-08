@@ -7,6 +7,10 @@ from typing import Annotated, Any, Literal, TypedDict
 
 
 class AgentState(TypedDict, total=False):
+    parent_thread_id: str
+    guardrail_flags: list[str]
+    redirect_card: dict[str, Any]
+    redactions: int
     # Conversation & identity
     thread_id: str
     turn: int

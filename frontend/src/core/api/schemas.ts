@@ -150,6 +150,12 @@ export const PipelineStepSchema = z.object({
 });
 export type PipelineStep = z.infer<typeof PipelineStepSchema>;
 
+export const DecisionEvidenceSchema = z.object({
+  modalities: z.array(z.string()), pii_masked: z.number(), identity_hashed: z.boolean(),
+  conflicts_checked: z.number(), human_verified: z.boolean(),
+  severity: z.record(z.string(), z.object({ quote: z.string(), points: z.number() })).optional(),
+});
+
 export const KnownMessagePartSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("text"),
@@ -198,6 +204,7 @@ export const KnownMessagePartSchema = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("ticket_receipt"),
+    decision: DecisionEvidenceSchema.optional(),
     trackingId: z.string(),
     masterIncidentId: z.string().optional(),
     primaryDepartment: DeptSchema,

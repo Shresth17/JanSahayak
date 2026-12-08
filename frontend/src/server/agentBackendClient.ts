@@ -10,6 +10,7 @@ import type {
 import { AppError } from "@/core/api/errors";
 import { hasEmergencyHint } from "@/core/chat/emergency";
 import {
+  DecisionEvidenceSchema,
   isMessagePartKind,
   SendMessageMetaSchema,
   type ChatMessage,
@@ -171,6 +172,8 @@ const AgentThreadResponseSchema = z
   .object({
     thread_id: z.string(),
     status: z.string(),
+    pending_secondary_reviews: z.array(z.string()).optional(),
+    redirect_card: z.object({category: z.string(), en: z.string(), hi: z.string(), url: z.string().nullish()}).nullish(),
     pending_interrupt: AgentPendingInterruptSchema.nullish(),
     master_case_id: z.string().nullish(),
     case_action: z.string().nullish(),
@@ -621,6 +624,7 @@ function buildTicketOutcomeArtifacts(params: {
 
   const receiptPart: Extract<MessagePart, { kind: "ticket_receipt" }> = {
     kind: "ticket_receipt",
+    decision: DecisionEvidenceSchema.safeParse(outcome.dispatch_result?.metadata?.decision).data,
     trackingId,
     ...(masterCaseId ? { masterIncidentId: masterCaseId } : {}),
     primaryDepartment: primaryDept,
@@ -769,7 +773,10 @@ function fetchWithTimeout(
     }
   }
 
-  return fetch(url, { ...init, signal: controller.signal }).finally(() => {
+  const headers = new Headers(init.headers);
+  headers.set("authorization", "Bearer " + (process.env.BACKEND_SERVICE_TOKEN ?? ""));
+  headers.set("x-portal-role", "CITIZEN_SERVICE");
+  return fetch(url, { ...init, headers, redirect: "error", signal: controller.signal }).finally(() => {
     clearTimeout(timer);
     outerSignal?.removeEventListener("abort", onOuterAbort);
   });
@@ -1168,7 +1175,7 @@ export class AgentBackendClient implements BackendClient {
       }
 
       let agentResponse: AgentThreadResponse;
-      const resumeThreadId = params.existingThreadId ?? params.effectiveInterruptId;
+      const resumeThreadId = params.existingThreadId;
 
       if (params.effectiveInterruptId && resumeThreadId) {
         agentResponse = await this.callClarifyEndpoint(
@@ -1264,6 +1271,7 @@ export class AgentBackendClient implements BackendClient {
     const wardOrGp = resolveWardOrGp(defaultLocation);
     if (wardOrGp) {
       fd.set("ward_or_gp", wardOrGp);
+      if (!geo) fd.set("location_source", "profile");
     }
     if (parsed.meta.locale) {
       fd.set("language_hint", parsed.meta.locale);
@@ -1500,6 +1508,24 @@ export class AgentBackendClient implements BackendClient {
       emitStoreSseEvent(conversationId, { type: "message", id: `evt_${crypto.randomUUID().slice(0, 8)}`, message: advice });
     }
 
+    if (res.status === "REDIRECTED" && res.redirect_card) {
+      const card = res.redirect_card;
+      progressMessage.status = "delivered";
+      const label = card.url === "tel:112" ? { en: "Call 112", hi: "112 पर फ़ोन करें" } : { en: "Open portal", hi: "पोर्टल खोलें" };
+      progressMessage.parts = [{
+        kind: "redirect", code: card.category, title: "Where to get help",
+        title_i18n: { en: "Where to get help", hi: "यहाँ मदद लें" },
+        body: card.en, body_i18n: { en: card.en, hi: card.hi },
+        ...(card.url ? { cta: { label: label.en, label_i18n: label, href: card.url } } : {}),
+      }];
+      if (convRecord) {
+        convRecord.summary.pending_interrupt_id = undefined;
+        convRecord.summary.last_message_preview = locale === "hi" ? card.hi : card.en;
+      }
+      emitStoreSseEvent(conversationId, { type: "message", id: crypto.randomUUID(), message: progressMessage });
+      return;
+    }
+
     const interruptType = res.pending_interrupt?.interrupt_type?.toUpperCase() ?? "";
     const isActiveClarification =
       res.status === "INTERRUPTED_ACTIVE_CLARIFICATION" ||
@@ -1726,6 +1752,11 @@ export class AgentBackendClient implements BackendClient {
       }
     }
 
+    if (res.pending_secondary_reviews?.length) {
+      parts.push({kind:"review_pending", note:"Another issue in this report is waiting for an officer to check it.",
+        note_i18n:{en:"Another issue in this report is waiting for an officer to check it.",hi:"आपकी बताई दूसरी समस्या की जाँच अधिकारी करेंगे।"}});
+    }
+
     const agentMsg: ChatMessage = {
       id: `msg_${crypto.randomUUID().slice(0, 10)}`,
       conversation_id: conversationId,
@@ -1747,19 +1778,19 @@ export class AgentBackendClient implements BackendClient {
       if (item.masterCaseId && (item.triageConf < 0.85 || !item.clearJur)) {
         const auditCaseId = item.masterCaseId;
         setTimeout(() => {
-          void this.triggerDelayedAgentAudit(auditCaseId);
+          void this.triggerDelayedAgentAudit(auditCaseId, userId);
         }, 3000);
       }
     }
   }
 
-  private async triggerDelayedAgentAudit(caseId: string): Promise<void> {
+  private async triggerDelayedAgentAudit(caseId: string, userId: string): Promise<void> {
     try {
       const res = await fetchWithTimeout(
         `${this.baseUrl}/api/v1/official/cases/${encodeURIComponent(caseId)}/agent-audit`,
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", "x-citizen-id": userId },
           body: JSON.stringify({ operator_id: "agent-auditor", force_check: false }),
         },
         60_000,
@@ -2030,12 +2061,13 @@ export class AgentBackendClient implements BackendClient {
 
   private async fetchOfficialCase(
     caseId: string,
+    userId: string,
     signal?: AbortSignal,
   ): Promise<AgentOfficialCase | null> {
     try {
       const res = await fetchWithTimeout(
         `${this.baseUrl}/api/v1/official/cases/${encodeURIComponent(caseId)}`,
-        { method: "GET" },
+        { method: "GET", headers: { "x-citizen-id": userId } },
         LOOKUP_TIMEOUT_MS,
         signal,
       );
@@ -2093,7 +2125,7 @@ export class AgentBackendClient implements BackendClient {
     await Promise.allSettled(
       owned.map(async ([, record]) => {
         const remoteId = record.detail.masterIncidentId ?? record.detail.trackingId;
-        const remote = await this.fetchOfficialCase(remoteId, ctx.signal);
+        const remote = await this.fetchOfficialCase(remoteId, me.user_id, ctx.signal);
         if (remote) {
           syncOfficialCaseToPortalStore(remote);
         }
@@ -2145,7 +2177,7 @@ export class AgentBackendClient implements BackendClient {
     }
 
     const remoteId = record.detail.masterIncidentId ?? record.detail.trackingId;
-    const remote = await this.fetchOfficialCase(remoteId, ctx.signal);
+    const remote = await this.fetchOfficialCase(remoteId, me.user_id, ctx.signal);
     if (remote) {
       syncOfficialCaseToPortalStore(remote);
       return (

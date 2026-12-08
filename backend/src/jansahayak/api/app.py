@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-import shutil
+import hmac
+from fastapi import Request
+from fastapi.responses import JSONResponse
+from jansahayak.privacy import compute_citizen_hash, mask_pii
+from jansahayak.guardrails import clean_input, safe_reply
+from jansahayak.api.uploads import save_upload, validate_json_media
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -30,45 +35,29 @@ from jansahayak.schemas.payload import (
     ReportClosureRequest,
     VisionInput,
 )
+from jansahayak.rules.ontology import get_hazard_desk_mapping
 from jansahayak.service import JanSahayakService
-from jansahayak.storage.base import PendingCaseReportsError
-
-
-def _save_upload(upload_dir: Path, thread_id: str, upload: UploadFile) -> Path:
-    target_dir = upload_dir / thread_id
-    target_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = Path(upload.filename or f"media_{uuid.uuid4().hex[:8]}").name
-    dest = target_dir / f"{uuid.uuid4().hex[:6]}_{safe_name}"
-    with dest.open("wb") as out:
-        shutil.copyfileobj(upload.file, out)
-    return dest
-
-
-_VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
-_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".heic"}
+from jansahayak.storage.base import CaseGroup, PendingCaseReportsError
 
 
 def _parse_vision_uploads(
     upload_root: Path, bucket_id: str, media_files: list[UploadFile] | None
 ) -> list[VisionInput]:
     """Save uploaded images, videos, or documents and classify their media_type cleanly."""
+    if len(media_files or []) > 8:
+        raise HTTPException(413, "Up to eight attachments per report")
     vision_inputs: list[VisionInput] = []
     for mf in media_files or []:
-        saved_media = _save_upload(upload_root, bucket_id, mf)
         ctype = (mf.content_type or "").lower()
-        ext = saved_media.suffix.lower()
-        if ctype.startswith("video/") or ext in _VIDEO_EXTS:
-            mtype = "video"
-        elif ctype.startswith("image/") or ext in _IMAGE_EXTS:
-            mtype = "photo"
-        else:
-            mtype = "document"
+        mtype = "photo" if ctype.startswith("image/") else "video" if ctype.startswith("video/") else "document"
+        saved_media, loc = save_upload(upload_root, bucket_id, mf, mtype)
         vision_inputs.append(
             VisionInput(
                 file_path=str(saved_media),
                 media_type=mtype,  # type: ignore[arg-type]
-                filename=mf.filename or saved_media.name,
-                mime_type=mf.content_type,
+                filename=clean_input(Path(mf.filename or saved_media.name).name)[0],
+                exif_location=loc,
+                mime_type="image/jpeg" if mtype == "photo" else mf.content_type,
             )
         )
     return vision_inputs
@@ -107,8 +96,8 @@ def _generate_resolution_report_task(
         case_id=case_id,
         operator_id=operator_id,
         resolution_notes=resolution_notes,
-        report_en=reports["report_en"],
-        report_hi=reports["report_hi"],
+        report_en=safe_reply(reports["report_en"], "The officer recorded a resolution."),
+        report_hi=safe_reply(reports["report_hi"], "अधिकारी ने समाधान दर्ज किया है।"),
     )
 
 
@@ -128,6 +117,66 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    def throttle(citizen_id):
+        key = compute_citizen_hash(citizen_id, svc.settings.citizen_hmac_secret)
+        if not svc.repo.reserve_intake(key, svc.settings.submissions_per_hour):
+            raise HTTPException(429, "Hourly complaint limit reached", headers={"Retry-After": "3600"})
+
+    def require_owner(case_id, citizen_id):
+        key = compute_citizen_hash(citizen_id or "", svc.settings.citizen_hmac_secret)
+        if not citizen_id or not svc.repo.case_has_citizen(case_id, key):
+            raise HTTPException(403, "This complaint is outside your account")
+        return key
+
+    @app.middleware("http")
+    async def service_boundary(request: Request, call_next):
+        path = request.url.path
+        if path.startswith("/api/v1/"):
+            token = svc.settings.backend_service_token
+            if not token or not hmac.compare_digest(request.headers.get("authorization", "").encode(), ("Bearer " + token).encode()):
+                return JSONResponse({"detail": "Backend service credential required"}, 401)
+        if path.startswith("/api/v1/official/"):
+            role = request.headers.get("x-portal-role", "")
+            dept = request.headers.get("x-portal-department", "")
+            segments = path.split("/")
+            if role == "CITIZEN_SERVICE":
+                if not (len(segments) >= 6 and segments[4] == "cases" and
+                        ((len(segments) == 6 and request.method == "GET") or segments[6:] == ["agent-audit"])):
+                    return JSONResponse({"detail": "Officer session required"}, 403)
+                identity = request.headers.get("x-citizen-id", "")
+                key = compute_citizen_hash(identity, svc.settings.citizen_hmac_secret)
+                if not identity or not svc.repo.case_has_citizen(segments[5], key):
+                    return JSONResponse({"detail": "Complaint outside your account"}, 403)
+            elif role not in {"DM", "ADMIN", "DEPARTMENT_OFFICER"}:
+                return JSONResponse({"detail": "Officer session required"}, 403)
+            if role == "DEPARTMENT_OFFICER":
+                if not dept:
+                    return JSONResponse({"detail": "Assigned desk required"}, 403)
+                if segments[4] == "cases" and len(segments) >= 6:
+                    case = svc.repo.get_case(segments[5])
+                    if not case or case["department"] != dept:
+                        return JSONResponse({"detail": "Outside officer desk"}, 403)
+                elif segments[4:] == ["cases"]:
+                    if request.query_params.get("department") != dept or not dept:
+                        return JSONResponse({"detail": "Select your assigned desk"}, 403)
+                elif segments[4] == "incidents" and len(segments) == 7:
+                    if not svc.repo.can_review_incident(segments[5], dept):
+                        return JSONResponse({"detail": "Outside officer desk"}, 403)
+                elif segments[4] == "hitl" and len(segments) >= 6 and segments[5:] != ["queue"]:
+                    info = svc.get_thread_status(segments[5])
+                    if (info.get("triage_output") or {}).get("department") != dept:
+                        return JSONResponse({"detail": "Outside officer desk"}, 403)
+                elif segments[4:] not in (["dashboard"], ["hitl","queue"]):
+                    return JSONResponse({"detail": "Nodal desk required"}, 403)
+            if request.method == "POST" and request.headers.get("content-type", "").startswith("application/json"):
+                try:
+                    data = await request.json()
+                except ValueError:
+                    data = {}
+                if isinstance(data, dict) and data.get("actor_role", role) != role:
+                    return JSONResponse({"detail": "Role differs from authenticated session"}, 403)
+        return await call_next(request)
 
     @app.get("/", include_in_schema=False)
     def root() -> RedirectResponse:
@@ -149,11 +198,16 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
 
     @app.post("/api/v1/citizen/grievances")
     def submit_grievance(req: IntakeRequest) -> dict:
+        if req.thread_id and svc.get_thread_status(req.thread_id)["status"] != "UNKNOWN":
+            raise HTTPException(409, "Thread already exists")
+        validate_json_media(req.payload)
+        throttle(req.payload.citizen_id)
         return svc.submit_grievance(req)
 
     @app.post("/api/v1/citizen/grievances/upload")
     def submit_grievance_multipart(
         citizen_id: Annotated[str, Form(...)],
+        location_source: Annotated[str | None, Form()] = None,
         channel: Annotated[str, Form()] = "user_portal",
         text: Annotated[str | None, Form()] = None,
         lat: Annotated[float | None, Form()] = None,
@@ -165,12 +219,13 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
         media_files: Annotated[list[UploadFile] | None, File()] = None,
     ) -> dict:
         """Multipart file-upload intake endpoint for User Portal audio, photo, and video files."""
+        throttle(citizen_id)
         thread_id = f"THR-{uuid.uuid4().hex[:12].upper()}"
         upload_root = Path(svc.settings.upload_dir)
 
         audio_input: AudioInput | None = None
         if audio_file is not None:
-            saved_audio = _save_upload(upload_root, thread_id, audio_file)
+            saved_audio, _ = save_upload(upload_root, thread_id, audio_file, "audio")
             audio_input = AudioInput(
                 file_path=str(saved_audio),
                 mime_type=audio_file.content_type or "audio/wav",
@@ -181,6 +236,7 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
         loc = GeoLocation(lat=lat, lon=lon, source="device_gps") if (lat is not None and lon is not None) else None
         payload = RawPayload(
             citizen_id=citizen_id,
+            metadata={"location_source": location_source},
             channel=channel,  # type: ignore[arg-type]
             text=text,
             audio=audio_input,
@@ -194,6 +250,7 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
 
     @app.post("/api/v1/citizen/grievances/{thread_id}/clarify")
     def clarify_grievance(thread_id: str, req: ClarifyResumeRequest) -> dict:
+        validate_json_media(req.reply)
         try:
             return svc.resume_clarification(thread_id, req)
         except ValueError as exc:
@@ -216,7 +273,7 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
         upload_root = Path(svc.settings.upload_dir)
         audio_input: AudioInput | None = None
         if audio_file is not None:
-            saved_audio = _save_upload(upload_root, thread_id, audio_file)
+            saved_audio, _ = save_upload(upload_root, thread_id, audio_file, "audio")
             audio_input = AudioInput(
                 file_path=str(saved_audio),
                 mime_type=audio_file.content_type or "audio/wav",
@@ -252,6 +309,7 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
         media_files: Annotated[list[UploadFile] | None, File()] = None,
     ) -> dict:
         """Accept citizen details, photos, audio, or documents requested for an already-registered case."""
+        require_owner(case_id, citizen_id)
         case = svc.repo.get_case(case_id)
         if not case:
             raise HTTPException(status_code=404, detail=f"Case {case_id} not found")
@@ -266,7 +324,7 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
                 parts.append(cleaned)
 
         if audio_file is not None:
-            saved_audio = _save_upload(upload_root, case_id, audio_file)
+            saved_audio, _ = save_upload(upload_root, case_id, audio_file, "audio")
             audio_res = svc.adapters.audio.process(
                 AudioInput(file_path=str(saved_audio), mime_type=audio_file.content_type or "audio/wav"),
                 language_hint=language_hint,
@@ -275,10 +333,10 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
                 parts.append(f"[Audio]: {audio_res.transcript}")
             attachments.append(
                 {
-                    "filename": audio_file.filename or saved_audio.name,
+                    "filename": clean_input(audio_file.filename or saved_audio.name)[0],
                     "media_type": "audio",
                     "file_path": str(saved_audio),
-                    "caption": audio_res.transcript,
+                    "caption": clean_input(audio_res.transcript)[0],
                 }
             )
 
@@ -294,7 +352,7 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
                         "media_type": v.media_type,
                         "mime_type": v.mime_type,
                         "file_path": v.file_path,
-                        "caption": vision_res.caption,
+                        "caption": clean_input(vision_res.caption)[0],
                     }
                 )
 
@@ -308,7 +366,7 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
         combined_text = " | ".join(parts) if parts else "Citizen submitted follow-up confirmation."
         followup = svc.repo.fulfill_followup_request(
             case_id=case_id,
-            citizen_text=combined_text,
+            citizen_text=clean_input(combined_text)[0],
             attachments=attachments,
             request_id=request_id,
         )
@@ -326,12 +384,13 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
         req: ResolutionFeedbackRequest,
     ) -> dict:
         """Record citizen satisfaction, deferred self-verification request, or complaint reopen after resolution."""
+        owner_hash = require_owner(case_id, req.citizen_id)
         try:
             updated = svc.repo.record_citizen_resolution_feedback(
                 case_id=case_id,
                 decision=req.decision,
-                comment=req.comment,
-                citizen_id=req.citizen_id,
+                comment=clean_input(req.comment)[0],
+                citizen_hash=owner_hash,
             )
         except PendingCaseReportsError as exc:
             raise HTTPException(status_code=409, detail="LINKED_REPORTS_OPEN") from exc
@@ -358,8 +417,10 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
     # --- Official's Portal Endpoints ---
 
     @app.get("/api/v1/official/hitl/queue")
-    def get_hitl_queue() -> dict:
+    def get_hitl_queue(request: Request) -> dict:
         items = svc.list_hitl_queue()
+        if request.headers.get("x-portal-role") == "DEPARTMENT_OFFICER":
+            items = [i for i in items if (i["interrupt"].get("triage_output") or {}).get("department") == request.headers.get("x-portal-department")]
         return {"count": len(items), "items": items}
 
     @app.post("/api/v1/official/hitl/{thread_id}/triage")
@@ -378,6 +439,7 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
 
     @app.get("/api/v1/official/cases")
     def list_cases(
+        request: Request,
         limit: int = Query(20, ge=1, le=500),
         page: int = Query(1, ge=1),
         department: str | None = None,
@@ -385,11 +447,12 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
         search: str | None = None,
         simulate_days: int = Query(0, ge=0, le=365),
         summary_only: bool = False,
+        case_group: CaseGroup | None = None,
     ) -> dict:
         as_of = datetime.now(timezone.utc) + timedelta(days=simulate_days)
         result = svc.repo.list_case_page(page=page, limit=limit, department=department, status=status,
-                                        search=search, as_of=as_of, summary_only=summary_only)
-        result["p0_incidents"] = svc.repo.list_p0_incidents(limit=limit)
+                                        search=search, as_of=as_of, summary_only=summary_only, case_group=case_group)
+        result["p0_incidents"] = svc.repo.list_p0_incidents(limit=limit, department=department) if case_group != "resolved" else []
         return result
 
     @app.get("/api/v1/official/cases/{case_id}")
@@ -409,10 +472,20 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Case not found")
         return {"reports": reports}
 
+    @app.post("/api/v1/official/cases/{case_id}/reports/{report_id}/review")
+    def start_report_review(case_id: str, report_id: str, req: ReportClosureRequest) -> dict:
+        try:
+            found = svc.repo.update_report_review(case_id, report_id, req.operator_id, req.actor_role)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        if not found:
+            raise HTTPException(status_code=404, detail="Linked complaint not found")
+        return {"report_id": report_id, "reviewed": True}
+
     @app.post("/api/v1/official/cases/{case_id}/reports/{report_id}/close")
     def close_case_report(case_id: str, report_id: str, req: ReportClosureRequest) -> dict:
         try:
-            found = svc.repo.close_case_report(case_id, report_id, req.operator_id, req.actor_role)
+            found = svc.repo.close_case_report(case_id, report_id, req.operator_id, req.actor_role, req.resolution_notes)
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         if not found:
@@ -578,8 +651,20 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
         }
 
     @app.get("/api/v1/official/dashboard")
-    def get_dashboard() -> dict:
-        return svc.repo.get_dashboard_stats()
+    def get_dashboard(request: Request) -> dict:
+        dept = request.headers.get("x-portal-department") if request.headers.get("x-portal-role") == "DEPARTMENT_OFFICER" else None
+        svc.repo.sweep_slas(dept)
+        stats = svc.repo.get_dashboard_stats(dept)
+        stats["responsible_ai"] = svc.repo.safeguard_stats(dept)
+        return stats
+
+    @app.post("/api/v1/official/incidents/{incident}/verify")
+    def verify_visual(incident: str, request: Request, decision: str):
+        if decision not in {"verified", "dismissed", "resolved"}:
+            raise HTTPException(422, "Select verified, dismissed or resolved")
+        if not svc.repo.visual_review(incident, decision, request.headers.get("x-portal-operator")):
+            raise HTTPException(409, "Incident is already closed or still needs verification")
+        return {"disposition": decision}
 
     return app
 

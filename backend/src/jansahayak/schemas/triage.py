@@ -19,6 +19,8 @@ class ModalityConflict(BaseModel):
 
 
 class AudioExtraction(BaseModel):
+    pii_redacted_count: int = 0
+    low_clarity: bool = False
     transcript: str
     detected_language: str = "en"
     intent: str = "report_grievance"
@@ -27,6 +29,8 @@ class AudioExtraction(BaseModel):
 
 
 class VisionExtraction(BaseModel):
+    is_civic_image: bool = True
+    is_safe_content: bool = True
     caption: str
     detected_issue: str | None = None
     hazard_score: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -62,19 +66,39 @@ class CanonicalIntake(BaseModel):
 class TriageOutput(BaseModel):
     """Strict Pydantic JSON output required from Node 3 (Semantic Triage Agent)."""
 
+    severity_signals: dict[str, dict[str, Any]] = Field(default_factory=dict)
     service: str = Field(..., min_length=2, max_length=120)
     department: str = Field(..., min_length=2, max_length=120)
-    urgency: UrgencyLevel
-    urgency_score: float = Field(..., ge=1.0, le=100.0, allow_inf_nan=False)
+    urgency: UrgencyLevel = "P3"
+    urgency_score: float = Field(default=1, ge=1.0, le=100.0, allow_inf_nan=False)
     daily_urgency_escalation: bool = False
     daily_urgency_increment: float = Field(default=0.0, ge=0.0, le=25.0, allow_inf_nan=False)
     escalation_reason: str | None = Field(default=None, max_length=300)
-    sla_hours: int = Field(..., ge=1, le=720)
+    sla_hours: int = Field(default=72, ge=1, le=720)
     confidence: float = Field(..., ge=0.0, le=1.0)
     jurisdiction_clear: bool = True
     ward_or_gp: str | None = None
     issue_summary: str = Field(..., min_length=5, max_length=500)
     rationale: str = Field(..., min_length=3, max_length=500)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_evidence_or_legacy_triage(cls, data):
+        if isinstance(data, dict) and not data.get("severity_signals") and not {"urgency","urgency_score","sla_hours"} <= data.keys():
+            raise ValueError("Include grounded severity_signals for all four dimensions")
+        return data
+
+    @field_validator("severity_signals")
+    @classmethod
+    def validate_signals(cls, value):
+        from jansahayak.rules.severity import RUBRIC, DEFAULTS
+        if value and value.keys() != RUBRIC.keys():
+            raise ValueError("Supply all four severity dimensions")
+        for key, signal in value.items():
+            labels = {label for label, _, _ in RUBRIC[key]} | {DEFAULTS[key][0]}
+            if signal.get("value") not in labels or not isinstance(signal.get("quote"), str):
+                raise ValueError(f"Invalid label or missing quote for {key}")
+        return value
 
     @field_validator("service", "department")
     @classmethod
@@ -86,6 +110,9 @@ class TriageOutput(BaseModel):
 
     @model_validator(mode="after")
     def validate_daily_escalation(self) -> "TriageOutput":
+        from jansahayak.rules.ontology import DEPARTMENT_ONTOLOGY
+        if self.service not in DEPARTMENT_ONTOLOGY.get(self.department, {}):
+            raise ValueError("Select a listed department and its corresponding service")
         if not self.daily_urgency_escalation and self.daily_urgency_increment != 0.0:
             raise ValueError("daily_urgency_increment must be 0 when daily_urgency_escalation is false")
         if self.daily_urgency_escalation and self.daily_urgency_increment <= 0.0:
@@ -162,10 +189,12 @@ class IntakeEvaluation(BaseModel):
     intent: Literal[
         "greeting_or_chitchat",
         "question_only",
+        "out_of_scope_redirect",
         "incomplete_complaint",
         "ready_to_register",
     ] = "incomplete_complaint"
     has_actionable_issue: bool = False
+    redirect_category: Literal["rti_up","rti_central","police","emergency","crisis","bank","tax","central","clarity"] | None = None
     has_specific_location: bool = False
     user_confirmed_submit: bool = False
     noted_points: list[str] = Field(default_factory=list)

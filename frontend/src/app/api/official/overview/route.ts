@@ -13,6 +13,8 @@ export async function GET(req: NextRequest) {
   try {
     const session = requireOfficialSession(req);
     const requestedDept = req.nextUrl.searchParams.get("department") ?? undefined;
+    const group = req.nextUrl.searchParams.get("case_group");
+    const caseGroup = group === "active" || group === "resolved" ? group : undefined;
     const status = req.nextUrl.searchParams.get("status") ?? undefined;
     const requestedPage = Number(req.nextUrl.searchParams.get("page") ?? 1);
     const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
@@ -25,7 +27,7 @@ export async function GET(req: NextRequest) {
         : requestedDept && requestedDept !== "all"
           ? requestedDept
           : undefined;
-    const data = await getOfficialOverview({ department: scopedDept, status, simulateDays, page, search });
+    const data = await getOfficialOverview({ department: scopedDept, caseGroup, status, simulateDays, page, search });
     return NextResponse.json(data);
   } catch (err) {
     return errorJsonResponse(err);

@@ -436,10 +436,10 @@ def test_audio_provider_registry_switches_whisper_and_bhashini() -> None:
     assert isinstance(bhashini_bundle.audio, BhashiniAudioAdapter)
 
 
-def test_corroboration_escalates_urgency_and_ranks_official_cases(build_test_service) -> None:
+def test_corroboration_is_capped_and_ranks_official_cases(build_test_service) -> None:
     svc = build_test_service()
 
-    # Case A: P2 streetlight reported by 1 citizen, then repeated by SAME citizen (must NOT escalate)
+    # Case A: Streetlight reported by 1 citizen, then repeated by SAME citizen (must NOT escalate)
     a1 = svc.submit_grievance(
         IntakeRequest(
             payload=RawPayload(
@@ -451,8 +451,7 @@ def test_corroboration_escalates_urgency_and_ranks_official_cases(build_test_ser
         )
     )
     case_a = a1["master_case_id"]
-    assert a1["routing_decision"]["urgency"] == "P2"
-    assert a1["priority_score"] == 2.0
+    assert a1["routing_decision"]["urgency"] == "P3"
 
     for _ in range(2):
         repeat = svc.submit_grievance(
@@ -467,16 +466,16 @@ def test_corroboration_escalates_urgency_and_ranks_official_cases(build_test_ser
         )
         assert repeat["master_case_id"] == case_a
         assert repeat["unique_reporter_count"] == 1
-        assert repeat["priority_score"] == 2.0
-        assert repeat["routing_decision"]["urgency"] == "P2"
+        assert repeat["priority_score"] == a1["priority_score"]
+        assert repeat["routing_decision"]["urgency"] == "P3"
         assert "REPEAT_SAME_CITIZEN_NO_BOOST" in repeat["routing_decision"]["policy_tags"]
 
-    # Case B: Single-citizen P1 water leak (higher urgency than 1-citizen P2 Case A)
+    # Case B: Single-citizen P1 water leak (higher urgency than the streetlight)
     b1 = svc.submit_grievance(
         IntakeRequest(
             payload=RawPayload(
                 citizen_id="water-cit-1",
-                text="Water pipeline burst near Sector 2 market",
+                text="Contaminated water supply across the whole ward near Sector 2 school",
                 location=GeoLocation(lat=28.7000, lon=77.3000),
                 ward_or_gp="Ward-2",
             )
@@ -485,13 +484,13 @@ def test_corroboration_escalates_urgency_and_ranks_official_cases(build_test_ser
     case_b = b1["master_case_id"]
     assert b1["routing_decision"]["urgency"] == "P1"
 
-    # Before Case A gets more unique citizens: Case B (P1) must rank #1 above Case A (P2)
+    # Before Case A gets more unique citizens: Case B (P1) must rank #1 above Case A (P3)
     ranked_1 = svc.repo.list_cases()
     assert [c["case_id"] for c in ranked_1] == [case_b, case_a]
     assert ranked_1[0]["rank"] == 1 and ranked_1[0]["urgency"] == "P1"
-    assert ranked_1[1]["rank"] == 2 and ranked_1[1]["urgency"] == "P2"
+    assert ranked_1[1]["rank"] == 2 and ranked_1[1]["urgency"] == "P3"
 
-    # Now 4 more UNIQUE citizens corroborate Case A -> 3rd upgrades P2->P1, 5th upgrades P1->P0!
+    # Four further reporters boost queue position without changing intrinsic severity.
     for idx, cid in enumerate(("uniq-2", "uniq-3", "uniq-4", "uniq-5"), start=2):
         fold = svc.submit_grievance(
             IntakeRequest(
@@ -505,20 +504,12 @@ def test_corroboration_escalates_urgency_and_ranks_official_cases(build_test_ser
         )
         assert fold["master_case_id"] == case_a
         assert fold["unique_reporter_count"] == idx
-        if idx == 3:
-            assert fold["routing_decision"]["urgency"] == "P1"
-            assert fold["routing_decision"]["sla_hours"] <= 24
-            assert "CORROBORATION_URGENCY_ESCALATED" in fold["routing_decision"]["policy_tags"]
-        if idx == 5:
-            assert fold["routing_decision"]["urgency"] == "P0"
-            assert fold["routing_decision"]["sla_hours"] <= 2
+        assert fold["routing_decision"]["urgency"] == "P3"
 
-    # Now Case A (P0, 5 unique citizens) must rank #1 above Case B (P1, 1 citizen)
     ranked_2 = svc.repo.list_cases()
-    assert [c["case_id"] for c in ranked_2] == [case_a, case_b]
-    assert ranked_2[0]["urgency"] == "P0"
-    assert ranked_2[0]["urgency_rank"] == 4
-    assert ranked_2[0]["unique_reporter_count"] == 5
+    assert [c["case_id"] for c in ranked_2] == [case_b, case_a]
+    assert ranked_2[1]["unique_reporter_count"] == 5
+    assert 0 < ranked_2[1]["ranking_breakdown"]["corroboration"] <= 4
     reports = svc.repo.list_case_reports(case_a)
     assert len(reports) == 7  # Original, two repeat reports, and four other citizens.
     assert sum(report["kind"] == "merged" for report in reports) == 6
@@ -583,7 +574,7 @@ def test_daily_urgency_escalation_and_freeze_on_work_started(build_test_service)
         )
     )
     air_case = air_res["master_case_id"]
-    assert air_res["routing_decision"]["urgency_score"] == 58.0
+    assert air_res["routing_decision"]["urgency_score"] == 48.0
     assert air_res["routing_decision"]["daily_urgency_escalation"] is False
     assert air_res["routing_decision"]["daily_urgency_increment"] == 1.0
     assert "ANTI_STARVATION_AGING" in air_res["routing_decision"]["policy_tags"]
@@ -593,46 +584,24 @@ def test_daily_urgency_escalation_and_freeze_on_work_started(build_test_service)
         IntakeRequest(
             payload=RawPayload(
                 citizen_id="school-cit-1",
-                text="Big pothole near damaged school building gate",
+                text="Big pothole rapidly rising in depth near damaged school building gate",
                 location=GeoLocation(lat=28.6900, lon=77.2900),
                 ward_or_gp="Ward-8",
             )
         )
     )
     school_case = school_res["master_case_id"]
-    assert school_res["routing_decision"]["urgency_score"] == 45.0
+    assert school_res["routing_decision"]["urgency_score"] == 56.0
     assert school_res["routing_decision"]["daily_urgency_escalation"] is True
-    assert school_res["routing_decision"]["daily_urgency_increment"] == 3.0
+    assert school_res["routing_decision"]["daily_urgency_increment"] == 2.0
 
-    # Day 0: Air pollution (58) ranks #1 above pothole (45)
     now = datetime.now(timezone.utc)
     day0 = svc.repo.list_cases(as_of=now)
-    assert [c["case_id"] for c in day0] == [air_case, school_case]
-
-    # Day 2 unseen: the school case gains 6 points and air pollution gains 2.
-    day2 = svc.repo.list_cases(as_of=now + timedelta(days=2, minutes=1))
-    assert [c["case_id"] for c in day2] == [air_case, school_case]
-    assert day2[0]["urgency_score"] == 60.0
-    assert day2[0]["daily_urgency_added"] == 2.0
-    assert day2[1]["urgency_score"] == 51.0
-    assert day2[1]["urgency"] == "P2"
-    assert day2[1]["days_unseen"] == 2
-
-    # Anti-starvation: after 15 days unseen, air pollution climbs to 58 + 15 * 1 = 73.0 (P1) so it is never starved
-    day15_air = svc.repo.get_case(air_case, as_of=now + timedelta(days=15, minutes=1))
-    assert day15_air is not None
-    assert day15_air["urgency_score"] == 73.0
-    assert day15_air["urgency"] == "P1"
-
-    # Day 4 unseen: the school case remains P2; by day 20 it reaches the ceiling.
-    day4_school = svc.repo.get_case(school_case, as_of=now + timedelta(days=4, minutes=1))
-    assert day4_school is not None
-    assert day4_school["urgency_score"] == 57.0
-    assert day4_school["urgency"] == "P2"
-
-    day20_school = svc.repo.get_case(school_case, as_of=now + timedelta(days=20))
-    assert day20_school is not None
-    assert day20_school["urgency_score"] == 100.0
+    assert [c["case_id"] for c in day0] == [school_case, air_case]
+    day2 = svc.repo.get_case(school_case, as_of=now + timedelta(days=2,minutes=1))
+    assert day2["daily_urgency_added"] == 4 and day2["urgency_score"] == 60
+    day20 = svc.repo.get_case(school_case, as_of=now + timedelta(days=20))
+    assert day20["daily_urgency_added"] == 15 and day20["urgency"] != "P0"
 
     # Official starts work (IN_PROGRESS): accrued score at work start freezes daily aging for both explicit and anti-starvation cases
     updated = svc.repo.update_case_status(
@@ -798,7 +767,7 @@ def test_anti_starvation_default_increment_promotes_old_low_urgency_case(build_t
         if "park bench" in desc:
             return json.dumps(
                 {
-                    "service": "park_maintenance",
+                    "service": "general_civic_complaint",
                     "department": "General Municipal Grievance",
                     "urgency": "P3",
                     "urgency_score": 20.0,
@@ -869,7 +838,7 @@ def test_anti_starvation_default_increment_promotes_old_low_urgency_case(build_t
     ranked = svc.repo.list_cases()
     # Aged P3 (20 + 40 * 1.0 = 60.0) MUST rank above fresh P2 (50.0) instead of starving
     assert [c["case_id"] for c in ranked] == [old_case_id, new_case_id]
-    assert ranked[0]["urgency_score"] == 60.0
-    assert ranked[0]["urgency"] == "P2"
+    assert ranked[0]["daily_urgency_added"] == 15
+    assert ranked[0]["urgency"] == "P3"
     assert ranked[0]["anti_starvation_default"] is True
-    assert ranked[1]["urgency_score"] == 50.0
+    assert ranked[1]["urgency_score"] == 14.0

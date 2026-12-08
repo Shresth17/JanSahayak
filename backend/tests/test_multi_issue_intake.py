@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi.testclient import TestClient
+from conftest import portal_client
 
 from jansahayak.api.app import create_app
 from jansahayak.schemas.payload import (
@@ -192,7 +192,7 @@ def test_multi_issue_llm_omits_issues_list_falls_back_to_deterministic_split(
 
 def test_multi_issue_api_submit_routes_separate_department_cases(build_test_service) -> None:
     svc = build_test_service()
-    client = TestClient(create_app(svc))
+    client = portal_client(svc)
 
     resp = client.post(
         "/api/v1/citizen/grievances",

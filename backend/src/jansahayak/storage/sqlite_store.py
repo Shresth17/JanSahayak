@@ -17,6 +17,7 @@ from jansahayak.schemas.triage import GeoMatchResult
 from jansahayak.urgency import normalize_initial_urgency_score
 from jansahayak.storage.case_queue import read_case_page
 from jansahayak.storage.base import (
+    CaseGroup,
     URGENCY_BASE_PRIORITY,
     URGENCY_DEFAULT_SCORE,
     URGENCY_MIN_SCORE,
@@ -59,16 +60,38 @@ def _parse_iso(val: str | None) -> datetime | None:
     return dt
 
 
-class SQLiteCaseRepository:
+from contextlib import contextmanager
+from jansahayak.storage.safeguards import SafeguardRepository, SCHEMA
+
+
+class SQLiteCaseRepository(SafeguardRepository):
     """Thread-safe SQLite implementation mirroring PostgreSQL pgvector + PostGIS semantics."""
+
+    postgres = False
+
+    @staticmethod
+    def sql(query):
+        return query
+
+    @contextmanager
+    def safety_cursor(self):
+        with self._lock, self._conn:
+            yield self._conn.cursor()
 
     def __init__(self, db_path: str = "./data/jansahayak.db") -> None:
         if db_path != ":memory:":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        import math
+        self._conn.create_function("LN", 1, math.log, deterministic=True)
+        self._conn.create_function("POWER", 2, pow, deterministic=True)
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         self._init_schema()
+        with self.safety_cursor() as cur:
+            for statement in SCHEMA:
+                cur.execute(statement)
+            self.load_legacy_risk(cur)
 
     def _init_schema(self) -> None:
         with self._lock, self._conn:
@@ -207,17 +230,16 @@ class SQLiteCaseRepository:
             # Keep column additions and history recovery atomic across worker startups.
             self._conn.execute("BEGIN IMMEDIATE")
             report_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(case_reports)")}
-            for col in ("details", "closed_at", "closed_by"):
+            for col in ("details", "closed_at", "closed_by", "review_started_at", "review_started_by", "resolution_notes"):
                 if col not in report_cols:
                     self._conn.execute(f"ALTER TABLE case_reports ADD COLUMN {col} TEXT")
-            if "details" not in report_cols:
-                for row in self._conn.execute(LEGACY_DISPATCHES_SQL).fetchall():
-                    report = historical_dispatch_report(row)
-                    if report:
-                        self._conn.execute("""
-                            INSERT OR IGNORE INTO case_reports (case_id, report_id, summary, kind, created_at, details)
-                            VALUES (?, ?, ?, ?, ?, ?)
-                        """, report)
+            for row in self._conn.execute(LEGACY_DISPATCHES_SQL).fetchall():
+                report = historical_dispatch_report(row)
+                if report:
+                    self._conn.execute("""
+                        INSERT OR IGNORE INTO case_reports (case_id, report_id, summary, kind, created_at, details, closed_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, report)
             if "closed_at" not in report_cols:
                 self._conn.execute("""
                     UPDATE case_reports SET closed_at = (
@@ -254,7 +276,7 @@ class SQLiteCaseRepository:
         cutoff = now - timedelta(hours=window_hours)
         with self._lock, self._conn:
             rows = self._conn.execute(
-                "SELECT * FROM p0_incidents WHERE hazard_category = ? ORDER BY created_at DESC",
+                "SELECT * FROM p0_incidents WHERE p0_master_id NOT IN (SELECT incident FROM p0_reviews WHERE disposition IN ('dismissed','resolved')) AND hazard_category = ? ORDER BY created_at DESC",
                 (hazard_category,),
             ).fetchall()
             for row in rows:
@@ -407,6 +429,8 @@ class SQLiteCaseRepository:
         return True
 
     def _record_case_report(self, case_id: str, report_id: str | None, summary: str | None, kind: str, now_iso: str, details: dict[str, Any] | None) -> None:
+        if details and details.get("severity"):
+            self.save_risk(self._conn, case_id, details["severity"])
         masked, _ = mask_pii((summary or "").strip())
         self._conn.execute(
             "INSERT OR IGNORE INTO case_reports (case_id, report_id, summary, kind, created_at, details) VALUES (?, ?, ?, ?, ?, ?)",
@@ -420,24 +444,48 @@ class SQLiteCaseRepository:
         if pending:
             raise PendingCaseReportsError(case_id)
 
-    def close_case_report(self, case_id: str, report_id: str, operator_id: str, actor_role: str) -> bool:
+    def close_case_report(self, case_id: str, report_id: str, operator_id: str, actor_role: str, resolution_notes: str | None = None) -> bool:
+        return self.update_report_review(case_id, report_id, operator_id, actor_role, close=True, notes=resolution_notes)
+
+    def update_report_review(self, case_id: str, report_id: str, operator_id: str, actor_role: str,
+                             *, close: bool = False, notes: str | None = None) -> bool:
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
             master = self._conn.execute("SELECT status, metadata_json FROM master_cases WHERE case_id = ?", (case_id,)).fetchone()
             if not master:
                 return False
             require_case_officer(master["status"], json.loads(master["metadata_json"] or "{}"), actor_role)
-            result = self._conn.execute("""
-                UPDATE case_reports SET closed_by = CASE WHEN closed_at IS NULL THEN ? ELSE closed_by END,
-                    closed_at = COALESCE(closed_at, ?)
-                WHERE case_id = ? AND report_id = ? AND kind <> 'original'
-            """, (operator_id, _iso(_utcnow()), case_id, report_id))
-            return result.rowcount == 1
+            cur = self._conn.cursor()
+            now = _iso(_utcnow())
+            if close:
+                cur.execute("""
+                    UPDATE case_reports SET closed_by = ?, closed_at = ?, resolution_notes = ?,
+                        review_started_at = COALESCE(review_started_at, ?), review_started_by = COALESCE(review_started_by, ?)
+                    WHERE case_id = ? AND report_id = ? AND kind <> 'original' AND closed_at IS NULL
+                """, (operator_id, now, notes, now, operator_id, case_id, report_id))
+            else:
+                cur.execute("""
+                    UPDATE case_reports SET review_started_at = COALESCE(review_started_at, ?),
+                        review_started_by = COALESCE(review_started_by, ?)
+                    WHERE case_id = ? AND report_id = ? AND kind <> 'original' AND closed_at IS NULL
+                """, (now, operator_id, case_id, report_id))
+            if cur.rowcount:
+                return True
+            # A retry on a closed report retains the first reviewer, closure and notes.
+            cur.execute("SELECT 1 FROM case_reports WHERE case_id = ? AND report_id = ? AND kind <> 'original'", (case_id, report_id))
+            return cur.fetchone() is not None
 
     def case_dispatch_threads(self, case_id: str) -> list[str]:
         with self._lock:
             rows = self._conn.execute("SELECT DISTINCT thread_id FROM dispatch_events WHERE case_id = ?", (case_id,))
             return [r["thread_id"] for r in rows]
+
+    def save_recovered_report(self, case_id: str, report_id: str, summary: str, details: dict[str, Any]) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("""
+                UPDATE case_reports SET summary = ?, details = json_patch(COALESCE(details, '{}'), ?)
+                WHERE case_id = ? AND report_id = ?
+            """, (summary, json.dumps(details), case_id, report_id))
 
     def list_case_reports(self, case_id: str) -> list[dict[str, Any]] | None:
         with self._lock:
@@ -445,7 +493,7 @@ class SQLiteCaseRepository:
             if not case:
                 return None
             rows = self._conn.execute(
-                "SELECT report_id, summary, kind, created_at, details, closed_at, closed_by FROM case_reports WHERE case_id = ? ORDER BY CASE WHEN kind = 'original' THEN 0 ELSE 1 END, created_at, report_id", (case_id,)
+                "SELECT report_id, summary, kind, created_at, details, closed_at, closed_by, review_started_at, review_started_by, resolution_notes FROM case_reports WHERE case_id = ? ORDER BY CASE WHEN kind = 'original' THEN 0 ELSE 1 END, created_at, report_id", (case_id,)
             ).fetchall()
         reports = [dict(row) for row in rows]
         for report in reports:
@@ -519,17 +567,8 @@ class SQLiteCaseRepository:
 
             unique_count = old_count + 1
             merged_urgency = max_urgency(old_urgency, incoming_urgency)
-            corroborated_urgency = compute_escalated_urgency(
-                merged_urgency,
-                unique_count,
-                p2_threshold=p2_threshold,
-                p1_threshold=p1_threshold,
-                p0_threshold=p0_threshold,
-            )
-            # Corroboration adds +5 points (out of 100) per new unique citizen, bounded by incoming & tier floor
-            candidate_score = max(old_score + 5.0, float(incoming_urgency_score or 0.0), URGENCY_MIN_SCORE.get(corroborated_urgency, 1.0))
-            new_score = min(100.0, round(candidate_score, 2))
-            new_urgency = max_urgency(corroborated_urgency, score_to_urgency_tier(new_score))
+            new_score = max(old_score, float(incoming_urgency_score or 0.0))
+            new_urgency = merged_urgency
 
             urgency_escalated = (
                 URGENCY_RANK.get(new_urgency, 0) > URGENCY_RANK.get(old_urgency, 0)
@@ -611,16 +650,8 @@ class SQLiteCaseRepository:
             if is_new_citizen:
                 unique_count = old_count + 1
                 merged_urgency = max_urgency(old_urgency, incoming_urgency)
-                corroborated_urgency = compute_escalated_urgency(
-                    merged_urgency,
-                    unique_count,
-                    p2_threshold=p2_threshold,
-                    p1_threshold=p1_threshold,
-                    p0_threshold=p0_threshold,
-                )
-                candidate_score = max(old_score + 5.0, float(incoming_urgency_score or 0.0), URGENCY_MIN_SCORE.get(corroborated_urgency, 1.0))
-                new_score = min(100.0, round(candidate_score, 2))
-                new_urgency = max_urgency(corroborated_urgency, score_to_urgency_tier(new_score))
+                new_score = max(old_score, float(incoming_urgency_score or 0.0))
+                new_urgency = merged_urgency
                 urgency_escalated = (
                     URGENCY_RANK.get(new_urgency, 0) > URGENCY_RANK.get(old_urgency, 0)
                     or new_score > old_score
@@ -934,7 +965,7 @@ class SQLiteCaseRepository:
         case_id: str,
         decision: str,
         comment: str | None = None,
-        citizen_id: str | None = None,
+        citizen_hash: str | None = None,
     ) -> dict[str, Any] | None:
         now = _utcnow()
         now_iso = _iso(now) or ""
@@ -955,13 +986,15 @@ class SQLiteCaseRepository:
                 now=now,
             )
             meta = json.loads(row["metadata_json"] or "{}")
+            if decision == "REOPEN" and row["status"] != "CLOSED":
+                raise PermissionError("Only a closed complaint can be reopened")
             meta, next_status, next_esc, v_status, audit_action, escalated_to_dm = apply_resolution_feedback(
                 meta=meta,
                 current_escalation=int(row["escalation_level"] or 0),
                 current_queue=row["assigned_queue"],
                 decision=decision,
                 comment=comment,
-                citizen_id=citizen_id,
+                citizen_hash=citizen_hash,
                 now_iso=now_iso,
             )
             if next_status == "CLOSED":
@@ -974,12 +1007,6 @@ class SQLiteCaseRepository:
                 work_started_at = None
                 new_anchor = now_iso
                 if escalated_to_dm:
-                    eff_score, eff_urgency = bump_urgency_tier_and_score(
-                        eff_score,
-                        eff_urgency,
-                        min_tier="P0",
-                        min_boost=15.0,
-                    )
                     next_sla = min(next_sla, 6)
                     next_queue = "DM_ESCALATION_DESK"
                     self._conn.execute(
@@ -1002,12 +1029,6 @@ class SQLiteCaseRepository:
                         ),
                     )
                 else:
-                    eff_score, eff_urgency = bump_urgency_tier_and_score(
-                        eff_score,
-                        eff_urgency,
-                        min_tier="P1",
-                        min_boost=15.0,
-                    )
                     next_sla = min(next_sla, 12)
             else:
                 closed_at = row["closed_at"] or now_iso
@@ -1049,7 +1070,7 @@ class SQLiteCaseRepository:
                     "escalated_to_dm": escalated_to_dm,
                     "routed_to_operator": meta["citizen_verification"].get("routed_to_operator"),
                     "comment": comment,
-                    "citizen_id": citizen_id,
+                    "citizen_hash": citizen_hash,
                 },
             )
         return self.get_case(case_id)
@@ -1412,7 +1433,7 @@ class SQLiteCaseRepository:
     def list_case_page(
         self, *, page: int = 1, limit: int = 20, department: str | None = None,
         status: str | None = None, search: str | None = None, as_of: datetime | None = None,
-        summary_only: bool = False,
+        summary_only: bool = False, case_group: CaseGroup | None = None,
     ) -> dict[str, Any]:
         with self._lock, self._conn:
             self._conn.execute("BEGIN")
@@ -1420,30 +1441,11 @@ class SQLiteCaseRepository:
             return read_case_page(
                 cur, postgres=False, hydrate=self._row_to_case, page=page, limit=limit,
                 department=department, status=status, search=search, as_of=as_of, summary_only=summary_only,
+                case_group=case_group,
             )
 
     def list_cases(self, limit: int = 100, as_of: datetime | None = None) -> list[dict[str, Any]]:
         return self.list_case_page(limit=limit, as_of=as_of)["cases"] if limit > 0 else []
-
-    def list_p0_incidents(self, limit: int = 100) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM p0_incidents ORDER BY report_count DESC, updated_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-            return [
-                {
-                    "p0_master_id": r["p0_master_id"],
-                    "hazard_category": r["hazard_category"],
-                    "desk_queue": r["desk_queue"],
-                    "lat": r["lat"],
-                    "lon": r["lon"],
-                    "report_count": r["report_count"],
-                    "created_at": r["created_at"],
-                    "updated_at": r["updated_at"],
-                }
-                for r in rows
-            ]
 
     def list_dm_audit_feed(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._lock:
@@ -1507,29 +1509,3 @@ class SQLiteCaseRepository:
                 }
                 for r in rows
             ]
-
-    def get_dashboard_stats(self) -> dict[str, Any]:
-        with self._lock:
-            total_cases = self._conn.execute("SELECT COUNT(*) FROM master_cases").fetchone()[0]
-            open_cases = self._conn.execute("SELECT COUNT(*) FROM master_cases WHERE status != 'CLOSED'").fetchone()[0]
-            reopened_l2 = self._conn.execute("SELECT COUNT(*) FROM master_cases WHERE status = 'REOPENED_L2'").fetchone()[0]
-            dm_escalated = self._conn.execute("SELECT COUNT(*) FROM master_cases WHERE status = 'ESCALATED_DM'").fetchone()[0]
-            p0_count = self._conn.execute("SELECT COUNT(*) FROM p0_incidents").fetchone()[0]
-            dispatches = self._conn.execute("SELECT COUNT(*) FROM dispatch_events").fetchone()[0]
-            dept_rows = self._conn.execute(
-                "SELECT department, COUNT(*) as cnt FROM master_cases GROUP BY department"
-            ).fetchall()
-            urgency_rows = self._conn.execute(
-                "SELECT urgency, COUNT(*) as cnt FROM master_cases GROUP BY urgency"
-            ).fetchall()
-
-        return {
-            "total_master_cases": total_cases,
-            "active_master_cases": open_cases,
-            "reopened_l2_cases": reopened_l2 + dm_escalated,
-            "dm_escalated_cases": dm_escalated,
-            "p0_incidents": p0_count,
-            "total_dispatches": dispatches,
-            "by_department": {r["department"]: r["cnt"] for r in dept_rows},
-            "by_urgency": {r["urgency"]: r["cnt"] for r in urgency_rows},
-        }

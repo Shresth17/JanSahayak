@@ -6,10 +6,12 @@ import math
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from jansahayak.schemas.triage import GeoMatchResult
 from jansahayak.urgency import DEFAULT_DAILY_URGENCY_INCREMENT, MAX_DAILY_URGENCY_INCREMENT
+
+CaseGroup = Literal["active", "resolved"]
 
 URGENCY_RANK: dict[str, int] = {
     "P0": 4,
@@ -104,16 +106,8 @@ def compute_escalated_urgency(
     p1_threshold: int = 3,
     p0_threshold: int = 5,
 ) -> str:
-    """Monotonically escalate urgency based on unique citizen corroboration count."""
-    if unique_reporter_count >= p0_threshold:
-        target = "P0"
-    elif unique_reporter_count >= p1_threshold:
-        target = "P1"
-    elif unique_reporter_count >= p2_threshold:
-        target = "P2"
-    else:
-        target = "P3"
-    return max_urgency(current_urgency, target)
+    """Corroboration affects queue position, never the intrinsic risk tier."""
+    return current_urgency
 
 
 def compute_priority_score(
@@ -163,8 +157,8 @@ def compute_effective_aging(
     if days_unseen <= 0:
         return current, stored_urgency, 0, 0.0
 
-    added = round(days_unseen * effective_increment, 2)
-    effective_score = min(100.0, round(current + added, 2))
+    added = min(15, round(days_unseen * effective_increment, 2))
+    effective_score = min(100.0 if stored_urgency == "P0" else max(84.99, current), round(current + added, 2))
     effective_urgency = max_urgency(stored_urgency, score_to_urgency_tier(effective_score))
     return effective_score, effective_urgency, days_unseen, round(effective_score - current, 2)
 
@@ -264,7 +258,7 @@ def apply_resolution_feedback(
     current_queue: str | None,
     decision: str,
     comment: str | None,
-    citizen_id: str | None,
+    citizen_hash: str | None,
     now_iso: str,
 ) -> tuple[dict[str, Any], str, int, str, str, bool]:
     """Apply citizen post-resolution feedback (SATISFIED / REOPEN / NEEDS_TIME).
@@ -290,8 +284,8 @@ def apply_resolution_feedback(
     }
     if clean_comment:
         entry["comment"] = clean_comment
-    if citizen_id:
-        entry["citizen_id"] = citizen_id
+    if citizen_hash:
+        entry["citizen_hash"] = citizen_hash
     history.append(entry)
 
     reopen_count = int(prev_cv.get("reopen_count") or 0)
@@ -564,7 +558,12 @@ class CaseRepository(Protocol):
 
     def list_case_reports(self, case_id: str) -> list[dict[str, Any]] | None: ...
 
-    def close_case_report(self, case_id: str, report_id: str, operator_id: str, actor_role: str) -> bool: ...
+    def save_recovered_report(self, case_id: str, report_id: str, summary: str, details: dict[str, Any]) -> None: ...
+
+    def close_case_report(self, case_id: str, report_id: str, operator_id: str, actor_role: str, resolution_notes: str | None = None) -> bool: ...
+
+    def update_report_review(self, case_id: str, report_id: str, operator_id: str, actor_role: str,
+                             *, close: bool = False, notes: str | None = None) -> bool: ...
 
     def update_case_status(
         self,
@@ -624,15 +623,15 @@ class CaseRepository(Protocol):
     def list_case_page(
         self, *, page: int = 1, limit: int = 20, department: str | None = None,
         status: str | None = None, search: str | None = None, as_of: datetime | None = None,
-        summary_only: bool = False,
+        summary_only: bool = False, case_group: CaseGroup | None = None,
     ) -> dict[str, Any]: ...
 
     def list_cases(self, limit: int = 100, as_of: datetime | None = None) -> list[dict[str, Any]]: ...
-    def list_p0_incidents(self, limit: int = 100) -> list[dict[str, Any]]: ...
+    def list_p0_incidents(self, limit: int = 100, department: str | None = None) -> list[dict[str, Any]]: ...
     def list_dm_audit_feed(self, limit: int = 100) -> list[dict[str, Any]]: ...
     def list_audit_ledger(self, thread_id: str | None = None, limit: int = 200) -> list[dict[str, Any]]: ...
     def list_triage_corrections(self, limit: int = 100) -> list[dict[str, Any]]: ...
-    def get_dashboard_stats(self) -> dict[str, Any]: ...
+    def get_dashboard_stats(self, department: str | None = None) -> dict[str, Any]: ...
     def create_followup_request(
         self,
         case_id: str,
@@ -670,5 +669,5 @@ class CaseRepository(Protocol):
         case_id: str,
         decision: str,
         comment: str | None = None,
-        citizen_id: str | None = None,
+        citizen_hash: str | None = None,
     ) -> dict[str, Any] | None: ...

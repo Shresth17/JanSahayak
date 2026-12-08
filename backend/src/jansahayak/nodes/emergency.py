@@ -46,6 +46,9 @@ def make_p0_fast_path_node(settings: Settings, repo: CaseRepository):
             window_hours=settings.p0_dedup_window_hours,
         )
 
+        if "visual_hazard_needs_verification" in (state.get("guardrail_flags") or []):
+            repo.visual_review(p0_master_id, "pending", caption=(state.get("vision_result") or {}).get("caption", ""),
+                               field_report=(state.get("text_result") or {}).get("cleaned_text", ""))
         repo.append_audit_ledger(
             thread_id=str(state.get("thread_id")),
             case_id=p0_master_id,
@@ -104,6 +107,8 @@ def make_completeness_router(settings: Settings):
                 return "active_clarification"
             return "semantic_triage"
 
+        if not canonical.get("has_actionable_issue") or not canonical.get("has_valid_location"):
+            return "active_clarification"
         if (missing or conflicts) and retries < settings.max_clarify_turns:
             return "active_clarification"
         return "semantic_triage"

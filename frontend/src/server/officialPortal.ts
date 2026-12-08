@@ -1,3 +1,7 @@
+import { DecisionEvidenceSchema } from "@/core/api/schemas";
+import { cookies } from "next/headers";
+import { OFFICIAL_COOKIE_NAME } from "@/core/session/cookies";
+import { verifyOfficialToken } from "./officialAuth";
 import crypto from "node:crypto";
 import { z } from "zod";
 import { briefComplaintTitle } from "@/core/official/complaintText";
@@ -91,7 +95,19 @@ async function fetchBackendJson<T>(url: string, init?: RequestInit): Promise<T> 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error("Official upstream timed out")), OFFICIAL_TIMEOUT_MS);
   try {
-    const res = await fetch(url, { ...init, signal: controller.signal });
+    const session = verifyOfficialToken((await cookies()).get(OFFICIAL_COOKIE_NAME)?.value);
+    if (!session) throw new AppError({ status: 401, code: "UNAUTHORIZED", messageKey: "errors.unauthorized" });
+    const headers = new Headers(init?.headers);
+    headers.set("authorization", "Bearer " + (process.env.BACKEND_SERVICE_TOKEN ?? ""));
+    headers.set("x-portal-role", session.role);
+    headers.set("x-portal-department", session.department);
+    headers.set("x-portal-operator", session.operator_id);
+    let body = init?.body;
+    if (typeof body === "string" && headers.get("content-type") === "application/json") {
+      const payload = JSON.parse(body);
+      body = JSON.stringify({ ...payload, operator_id: session.operator_id, actor_role: session.role });
+    }
+    const res = await fetch(url, { ...init, body, headers, redirect: "error", signal: controller.signal });
     if (!res.ok) {
       let detail = `Official API returned HTTP ${res.status}`;
       try {
@@ -132,7 +148,7 @@ function toBackendStatusFromPortal(portalStatus: string): OfficialStatusValue {
 }
 
 const QUEUE_PAGE_SIZE = 20;
-type QueueFilters = { department?: string; status?: string; search?: string; page?: number };
+type QueueFilters = { caseGroup?: "active" | "resolved"; department?: string; status?: string; search?: string; page?: number };
 
 function mockMasterCases(): AgentOfficialCase[] {
   const cases = new Map<string, AgentOfficialCase>();
@@ -154,6 +170,7 @@ function mockMasterCases(): AgentOfficialCase[] {
       unique_reporter_count: (d.corroboratingCitizens ?? 0) + 1,
       assigned_queue: `${deptLabel.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_DESK`,
       created_at: d.createdAt,
+      closed_at: d.status === "closed" ? [...d.timeline].reverse().find((event) => event.status === "closed")?.at : null,
       updated_at: d.timeline[d.timeline.length - 1]?.at ?? d.createdAt,
     });
   }
@@ -172,28 +189,35 @@ function buildMockOverview(params: QueueFilters) {
   }
   const search = params.search?.trim().toLowerCase();
 
-  const filtered = allCases.filter((c) => {
+  const scoped = allCases.filter((c) => {
     if (params.department && (c.department ?? "").toLowerCase() !== params.department.toLowerCase()) {
-      return false;
-    }
-    if (params.status && c.status.toUpperCase() !== params.status.toUpperCase()) {
       return false;
     }
     return !search || [c.case_id, c.issue_summary, c.department, c.service, c.ward_or_gp]
       .some((value) => value?.toLowerCase().includes(search));
-  }).sort((a, b) =>
-    Number(a.status === "CLOSED") - Number(b.status === "CLOSED") ||
+  });
+  const resolvedTotal = scoped.filter((c) => c.status === "CLOSED").length;
+  const filtered = scoped.filter((c) =>
+    (!params.caseGroup || (c.status === "CLOSED") === (params.caseGroup === "resolved")) &&
+    (!params.status || c.status === params.status.toUpperCase())
+  ).sort((a, b) => {
+    if (params.caseGroup === "resolved") {
+      return (b.closed_at ?? "").localeCompare(a.closed_at ?? "") ||
+        (b.updated_at ?? "").localeCompare(a.updated_at ?? "") || a.case_id.localeCompare(b.case_id);
+    }
+    return Number(a.status === "CLOSED") - Number(b.status === "CLOSED") ||
     (b.urgency_score ?? 0) - (a.urgency_score ?? 0) ||
     (b.unique_reporter_count ?? 1) - (a.unique_reporter_count ?? 1) ||
-    (b.updated_at ?? "").localeCompare(a.updated_at ?? "") || a.case_id.localeCompare(b.case_id)
-  );
+    (b.updated_at ?? "").localeCompare(a.updated_at ?? "") || a.case_id.localeCompare(b.case_id);
+  });
   const totalPages = Math.max(1, Math.ceil(filtered.length / QUEUE_PAGE_SIZE));
   const page = Math.min(params.page ?? 1, totalPages);
   const offset = (page - 1) * QUEUE_PAGE_SIZE;
 
   return {
     page, page_size: QUEUE_PAGE_SIZE, total: filtered.length, total_pages: totalPages,
-    under_review_count: filtered.filter((item) => item.status === "IN_PROGRESS").length,
+    active_total: scoped.length - resolvedTotal, resolved_total: resolvedTotal,
+    under_review_count: scoped.filter((item) => item.status === "IN_PROGRESS").length,
     mode: "mock" as const,
     dashboard: {
       total_master_cases: allCases.length,
@@ -218,6 +242,7 @@ function buildMockOverview(params: QueueFilters) {
 function queueEntry(item: AgentOfficialCase) {
   return {
     case_id: item.case_id,
+    closed_at: item.closed_at,
     issue_summary: briefComplaintTitle(item.issue_summary),
     rank: item.rank,
     department: item.department,
@@ -227,6 +252,7 @@ function queueEntry(item: AgentOfficialCase) {
     escalation_level: item.escalation_level,
     urgency: item.urgency,
     urgency_score: item.urgency_score,
+    ranking_breakdown: item.ranking_breakdown,
   };
 }
 
@@ -238,6 +264,7 @@ export async function getOfficialOverview(params: QueueFilters & { simulateDays?
   }
 
   const sp = new URLSearchParams({ page: String(params.page ?? 1), limit: String(QUEUE_PAGE_SIZE), summary_only: "true" });
+  if (params.caseGroup) sp.set("case_group", params.caseGroup);
   if (params.search) sp.set("search", params.search);
   if (params.department) sp.set("department", params.department);
   if (params.status) sp.set("status", params.status);
@@ -247,7 +274,7 @@ export async function getOfficialOverview(params: QueueFilters & { simulateDays?
 
   const [dashboard, casesRes, hitlRes, auditRes] = await Promise.all([
     fetchBackendJson<Record<string, unknown>>(`${apiBaseUrl}/api/v1/official/dashboard`),
-    fetchBackendJson<{ cases: unknown[]; page: number; page_size: number; total: number; total_pages: number; under_review_count: number; p0_incidents: unknown[] }>(
+    fetchBackendJson<{ cases: unknown[]; page: number; page_size: number; total: number; total_pages: number; active_total: number; resolved_total: number; under_review_count: number; p0_incidents: unknown[] }>(
       `${apiBaseUrl}/api/v1/official/cases?${sp.toString()}`,
     ),
     fetchBackendJson<{ count?: number; items?: unknown[] }>(
@@ -267,6 +294,7 @@ export async function getOfficialOverview(params: QueueFilters & { simulateDays?
     mode,
     dashboard,
     cases: cases.map(queueEntry),
+    active_total: casesRes.active_total, resolved_total: casesRes.resolved_total,
     page: casesRes.page, page_size: casesRes.page_size, total: casesRes.total,
     total_pages: casesRes.total_pages, under_review_count: casesRes.under_review_count,
     p0_incidents: casesRes.p0_incidents ?? [],
@@ -318,22 +346,34 @@ export async function getOfficialCaseReports(caseId: string, session: OfficialSe
   return CaseReportsSchema.parse(await fetchBackendJson<unknown>(`${url}/reports`));
 }
 
-export async function closeOfficialCaseReport(caseId: string, reportId: string, session: OfficialSession) {
+export async function updateOfficialReportReview(
+  caseId: string, reportId: string, session: OfficialSession, action: "review" | "close", notes?: string,
+) {
   const { mode, apiBaseUrl } = requireAgentBaseUrl();
   if (mode === "mock") {
     const report = authorizedMockReports(caseId, session).find((r) => r.report_id === reportId && r.kind === "merged");
     if (!report) throw new AppError({ status: 404, code: "NOT_FOUND", messageKey: "errors.notFound" });
+    const locked = [...getMockStore().tickets.values()].some(({ detail }) =>
+      (detail.masterIncidentId ?? detail.trackingId) === caseId &&
+      (detail.reopenLocked || detail.verificationState === "escalated_dm" || detail.verificationState === "dm_closed")
+    );
+    if (locked && session.role !== "DM") throw new AppError({ status: 403, code: "FORBIDDEN", messageKey: "errors.forbidden" });
     if (!report.closed_at) {
-      getMockStore().reportClosures.set(reportId, { closed_at: new Date().toISOString(), closed_by: session.operator_id });
+      const now = new Date().toISOString();
+      getMockStore().reportClosures.set(reportId, {
+        review_started_at: report.review_started_at ?? now,
+        review_started_by: report.review_started_by ?? session.operator_id,
+        ...(action === "close" ? { closed_at: now, closed_by: session.operator_id, resolution_notes: notes } : {}),
+      });
     }
-    return { report_id: reportId, closed: true };
+    return action === "close" ? { closed: true } : { reviewed: true };
   }
   const url = `${apiBaseUrl}/api/v1/official/cases/${encodeURIComponent(caseId)}`;
   await getAuthorizedAgentCase(url, session);
-  return fetchBackendJson(`${url}/reports/${encodeURIComponent(reportId)}/close`, {
+  return fetchBackendJson(`${url}/reports/${encodeURIComponent(reportId)}/${action}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ operator_id: session.operator_id, actor_role: session.role }),
+    body: JSON.stringify({ operator_id: session.operator_id, actor_role: session.role, resolution_notes: notes }),
   });
 }
 
@@ -606,7 +646,7 @@ function syncHitlDispatchToConversation(threadId: string, result: Record<string,
   const store = getMockStore();
   let matchedConvId: string | undefined;
   for (const [convId, tid] of store.agentThreadIdByConv.entries()) {
-    if (tid === threadId) {
+    if (tid === threadId || tid === result.parent_thread_id) {
       matchedConvId = convId;
       break;
     }
@@ -665,6 +705,7 @@ function syncHitlDispatchToConversation(threadId: string, result: Record<string,
       },
       {
         kind: "ticket_receipt" as const,
+        decision: DecisionEvidenceSchema.safeParse((result.dispatch_result as {metadata?:{decision?:unknown}} | undefined)?.metadata?.decision).data,
         trackingId: masterCaseId,
         masterIncidentId: masterCaseId,
         primaryDepartment: primaryDept,
@@ -848,4 +889,10 @@ export async function runAgentCaseAudit(
     created_request: null,
     case: parsedCase,
   };
+}
+
+
+export async function verifyVisualIncident(id: string, decision: "verified" | "dismissed" | "resolved") {
+  const { apiBaseUrl } = requireAgentBaseUrl();
+  return fetchBackendJson(apiBaseUrl + "/api/v1/official/incidents/" + encodeURIComponent(id) + "/verify?decision=" + decision, { method: "POST" });
 }

@@ -26,6 +26,25 @@ describe("AgentBackendClient", () => {
     vi.unstubAllGlobals();
   });
 
+  it("delivers the Hindi redirect with its official destination and finishes without a ticket", async () => {
+    const card = { category: "rti_up", en: "Use UP RTI Online", hi: "यूपी आरटीआई पोर्टल खोलें", url: "https://rtionline.up.gov.in/" };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+      thread_id: "THR-RTI", status: "REDIRECTED", redirect_card: card,
+    })));
+    const client = new AgentBackendClient(BASE_URL);
+    const { tokens } = await client.login({ phone_e164: "+919876543210", access_code: "3210", consent_version: "1.0" }, ctx);
+    const { conversation } = await client.createConversation(tokens.access_token, "RTI", ctx);
+    const data = new FormData();
+    data.set("text", "आरटीआई से सूचना चाहिए");
+    data.set("meta", JSON.stringify({ client_msg_id: "rti-test", channel: "web_portal", locale: "hi", app_version: "1.0" }));
+    await client.sendMessage(tokens.access_token, conversation.id, data, ctx);
+    await client.flushPendingRuns(conversation.id);
+    const history = await client.listMessages(tokens.access_token, conversation.id, undefined, ctx);
+    const parts = history.items.flatMap(message => message.parts);
+    expect(parts.find(part => part.kind === "redirect")).toMatchObject({ body_i18n: { hi: card.hi }, cta: { href: card.url } });
+    expect(parts.some(part => part.kind === "ticket_receipt")).toBe(false);
+  });
+
   it("adds 112 advice for an audio transcript even while the agent asks for location", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
       thread_id: "THR-EMERGENCY", status: "INTERRUPTED_ACTIVE_CLARIFICATION",
@@ -271,10 +290,11 @@ describe("AgentBackendClient", () => {
       m.parts.some((p) => p.kind === "clarifier"),
     );
     expect(clarifierMsg).toBeDefined();
-    const clarifierPart = clarifierMsg?.parts.find((p) => p.kind === "clarifier");
+    const clarifierPart = clarifierMsg?.parts.find((p) => isMessagePartKind(p, "clarifier"));
+    if (!clarifierPart || !isMessagePartKind(clarifierPart, "clarifier")) throw new Error("Missing clarifier");
     expect(clarifierPart).toMatchObject({
       kind: "clarifier",
-      interruptId: "THR-123456",
+      interruptId: expect.stringMatching(/^THR-123456:/),
       slot: "location",
       answered: false,
     });
@@ -288,7 +308,7 @@ describe("AgentBackendClient", () => {
         channel: "web_portal",
         locale: "en",
         app_version: "1.0.0",
-        interrupt_id: "THR-123456",
+        interrupt_id: clarifierPart?.interruptId,
         clarifier_slot: "location",
         device_geo: { lat: 26.88, lng: 81.05 },
       }),

@@ -62,7 +62,7 @@ export interface MockStore {
   conversations: Map<string, { ownerUserId: string; summary: ConversationSummary }>;
   messages: Map<string, ChatMessage[]>;
   tickets: Map<string, { ownerUserId: string; detail: TicketDetail }>;
-  reportClosures: Map<string, { closed_at: string; closed_by: string }>;
+  reportClosures: Map<string, { closed_at?: string; closed_by?: string; resolution_notes?: string; review_started_at?: string; review_started_by?: string }>;
   interrupts: Map<string, MockInterruptRecord>;
   idempotency: Map<string, SendMessageResponse>;
   sseSubscribers: Map<string, Set<(event: SseEvent) => void>>;

@@ -7,6 +7,7 @@ from typing import Any
 
 from langgraph.types import interrupt
 
+from jansahayak.rules.severity import decision_evidence
 from jansahayak.config import Settings
 from jansahayak.rules.engine import evaluate_routing_rules
 from jansahayak.schemas.triage import DispatchReceipt
@@ -25,6 +26,8 @@ def make_confidence_gate_router(settings: Settings):
         jurisdiction_clear = bool(triage.get("jurisdiction_clear"))
         unresolved_conflicts = [c for c in (state.get("modality_conflicts") or []) if not c.get("resolved")]
 
+        if "instruction_filtered" in (state.get("guardrail_flags") or []):
+            return "hitl_operator"
         if conf >= settings.confidence_threshold and jurisdiction_clear and not unresolved_conflicts:
             return "rules_engine"
         return "hitl_operator"
@@ -60,6 +63,10 @@ def make_hitl_operator_node(repo: CaseRepository):
                 item["resolved"] = True
             updated_conflicts.append(item)
 
+        if decision.get("action") == "override":
+            from jansahayak.schemas.triage import TriageOutput
+            triage = TriageOutput.model_validate({**triage, **{k: decision[k] for k in
+                ("department", "service", "urgency", "sla_hours", "ward_or_gp") if decision.get(k) is not None}}).model_dump()
         repo.log_triage_correction(
             thread_id=str(state.get("thread_id")),
             stage="HITL_OPERATOR",
@@ -69,6 +76,7 @@ def make_hitl_operator_node(repo: CaseRepository):
         )
 
         return {
+            "triage_output": triage,
             "hitl_resolution": decision,
             "modality_conflicts": updated_conflicts,
             "human_verified": True,
@@ -183,6 +191,7 @@ def make_dispatch_analytics_node(repo: CaseRepository):
             priority_score=priority_score,
             dashboard_updated=True,
             metadata={
+                "decision": decision_evidence(state),
                 "department": routing.get("department"),
                 "service": routing.get("service"),
                 "urgency": routing.get("urgency"),

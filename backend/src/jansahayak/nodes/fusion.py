@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
+from jansahayak.guardrails import clean_input, redirect, safe_reply, scope_category
 from jansahayak.config import Settings
 from jansahayak.media import haversine_meters
 from jansahayak.rules.ontology import (
@@ -90,6 +91,16 @@ def make_cross_modal_fusion_node(settings: Settings, adapters: AdapterBundle | N
         vision = state.get("vision_result") or {}
         text = state.get("text_result") or {}
 
+        flags = set(state.get("guardrail_flags") or [])
+        count = (state.get("redactions") or 0) + int(audio.get("pii_redacted_count") or 0)
+        for result, field in ((audio, "transcript"), (vision, "caption")):
+            if result.get(field):
+                result[field], flagged, redacted = clean_input(result[field])
+                count += redacted
+                if flagged:
+                    flags.add("instruction_filtered")
+        if vision and (not vision.get("is_civic_image", True) or not vision.get("is_safe_content", True)):
+            flags.add("unusable_media")
         history: list[dict[str, str]] = list(state.get("conversation_history") or [])
         turn_chunks: list[str] = []
         if text.get("cleaned_text"):
@@ -124,6 +135,10 @@ def make_cross_modal_fusion_node(settings: Settings, adapters: AdapterBundle | N
             _dedup_append(desc_parts, f"Citizen clarification: {delta['conflict_explanation']}")
         merged_description = " | ".join(desc_parts)
 
+        category = scope_category(merged_description)
+        if category:
+            return {"redirect_card": redirect(category), "status": "REDIRECTED", "conversation_history": history,
+                    "guardrail_flags": sorted(flags), "redactions": count, "hazard_score": 0}
         langs: list[str] = list(prev_canonical.get("detected_languages") or [])
         for lang in (text.get("detected_language"), audio.get("detected_language")):
             if lang and lang != "unknown" and lang not in langs:
@@ -142,8 +157,13 @@ def make_cross_modal_fusion_node(settings: Settings, adapters: AdapterBundle | N
         vision_hazard = float(vision.get("hazard_score") or 0.0)
         text_hazard = float(text_rule["hazard_score"]) if text_rule else 0.0
         audio_hazard = float(audio_rule["hazard_score"]) if audio_rule else 0.0
-        hazard_score = max(float(prev_canonical.get("hazard_score") or 0.0), vision_hazard, text_hazard, audio_hazard)
+        prior_hazard = float(prev_canonical.get("hazard_score") or 0)
+        if turn > 1 and re.search(r"false alarm|no (?:fire|gas leak|live wire)|आग नहीं|गलत सूचना", " ".join(turn_chunks), re.I):
+            prior_hazard = 0
+        hazard_score = max(prior_hazard, vision_hazard, text_hazard, audio_hazard)
 
+        if vision_hazard >= settings.hazard_p0_threshold > max(text_hazard, audio_hazard):
+            flags.add("visual_hazard_needs_verification")
         hazard_category = (
             vision.get("hazard_category")
             or (text_rule["hazard_category"] if text_rule and text_rule["hazard_category"] else None)
@@ -199,6 +219,12 @@ def make_cross_modal_fusion_node(settings: Settings, adapters: AdapterBundle | N
         primary_issue = vision_service or text_service or audio_service or prev_canonical.get("primary_issue_hint")
         noted_points: list[str] = list(state.get("noted_points") or [])
         has_actionable_issue = bool(desc_clean) and not is_trivial_greeting and "issue_description" not in missing_slots
+        if not adapters or not adapters.intake_chat:
+            has_actionable_issue = has_actionable_issue and bool(primary_issue or re.search(
+                r"broken|repair|damage|pollution|smog|bench|community hall|street|road|water|electric|sanitation|drain|garbage|power|पानी|बिजली|सड़क|सड़क|सफाई|गड्ढ|नाली|खराब|कूड़ा|बत्ती",
+                desc_clean, re.I))
+            if not has_actionable_issue and "issue_description" not in missing_slots:
+                missing_slots.append("issue_description")
         intake_eval_dict: dict[str, Any] | None = None
         pending_multi_issues: list[dict[str, Any]] = []
 
@@ -250,6 +276,11 @@ def make_cross_modal_fusion_node(settings: Settings, adapters: AdapterBundle | N
                 turn=turn,
             )
             eval_obj = IntakeEvaluation.model_validate(raw_eval)
+            eval_obj.assistant_reply_en = safe_reply(eval_obj.assistant_reply_en, "Please describe what happened and where.")
+            eval_obj.assistant_reply_hi = safe_reply(eval_obj.assistant_reply_hi, "कृपया बताएँ कि क्या हुआ और कहाँ हुआ।")
+            if eval_obj.intent == "out_of_scope_redirect":
+                return {"status": "REDIRECTED", "redirect_card": redirect(scope_category(desc_clean) or eval_obj.redirect_category or "clarity"),
+                        "guardrail_flags": sorted(flags), "redactions": count}
             citizen_text = " ".join(
                 str(msg.get("text") or msg.get("content") or "")
                 for msg in history
@@ -338,7 +369,10 @@ def make_cross_modal_fusion_node(settings: Settings, adapters: AdapterBundle | N
                 has_actionable_issue=has_actionable_issue,
             )
 
+        if not canonical.has_actionable_issue and (state.get("clarify_retries") or 0) >= settings.max_intake_turns:
+            return {"status": "REDIRECTED", "redirect_card": redirect("clarity"), "guardrail_flags": sorted(flags), "redactions": count}
         return {
+            "guardrail_flags": sorted(flags), "redactions": count,
             "canonical": canonical.model_dump(),
             "modality_conflicts": [c.model_dump() for c in conflicts],
             "hazard_score": canonical.hazard_score,

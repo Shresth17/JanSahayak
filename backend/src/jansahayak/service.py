@@ -39,6 +39,7 @@ from jansahayak.schemas.payload import (
     ManualTriageResumeRequest,
     OperatorHitlResumeRequest,
 )
+from jansahayak.privacy import mask_pii
 from jansahayak.reports import submission_details, submission_report_id
 from jansahayak.schemas.triage import TriageOutput
 from jansahayak.storage.base import CaseRepository
@@ -113,7 +114,6 @@ class JanSahayakService:
         if tags:
             cfg["tags"] = tags
         base_meta: dict[str, Any] = {
-            "thread_id": thread_id,
             "llm_provider": self.settings.llm_provider,
             "audio_provider": self.settings.audio_provider,
             "db_backend": self.settings.db_backend,
@@ -146,6 +146,7 @@ class JanSahayakService:
             status = values.get("status") or "UNKNOWN"
 
         if persist and status != "UNKNOWN":
+            self.repo.record_intake_metrics(values, itype)
             self.repo.upsert_thread(
                 thread_id=thread_id,
                 status=status,
@@ -153,6 +154,10 @@ class JanSahayakService:
                 master_case_id=values.get("master_case_id"),
             )
 
+        secondary_reviews = []
+        for child in values.get("additional_outcomes") or []:
+            if child.get("pending_interrupt"):
+                secondary_reviews.append(self._inspect_thread(child["thread_id"], persist=False))
         dispatches: list[dict[str, Any]] = []
         if values.get("dispatch_result"):
             dispatches.append(
@@ -168,7 +173,7 @@ class JanSahayakService:
                     "dispatch_result": values.get("dispatch_result"),
                 }
             )
-            for extra in values.get("additional_outcomes") or []:
+            for extra in [*(values.get("additional_outcomes") or []), *secondary_reviews]:
                 if isinstance(extra, dict) and extra.get("dispatch_result"):
                     dispatches.append(extra)
 
@@ -176,6 +181,7 @@ class JanSahayakService:
             "thread_id": thread_id,
             "status": status,
             "pending_interrupt": pending_interrupt,
+            "redirect_card": values.get("redirect_card"),
             "master_case_id": values.get("master_case_id"),
             "case_action": values.get("case_action"),
             "noted_points": values.get("noted_points") or [],
@@ -191,6 +197,8 @@ class JanSahayakService:
             "routing_decision": values.get("routing_decision"),
             "dispatch_result": values.get("dispatch_result"),
             "dispatches": dispatches,
+            "parent_thread_id": values.get("parent_thread_id"),
+            "pending_secondary_reviews": [i["thread_id"] for i in secondary_reviews if i.get("pending_interrupt")],
             "audit_log": values.get("audit_log") or [],
         }
 
@@ -212,25 +220,26 @@ class JanSahayakService:
         sig = detect_civic_signal(desc)
         svc = str(issue_item.get("service_hint") or (sig["service"] if sig else "general_civic_complaint"))
         dept = str(issue_item.get("department_hint") or get_department_for_service(svc))
-        pol = get_service_policy(dept, svc)
-        urgency = "P1" if hazard_score >= 0.45 else "P2"
-        urgency_score = 70.0 if hazard_score >= 0.45 else 50.0
+        try:
+            pol = get_service_policy(dept, svc)
+        except ValueError:
+            pol = get_service_policy("General Municipal Grievance", "general_civic_complaint")
         fallback = TriageOutput(
             service=pol.service,
             department=pol.department,
-            urgency=urgency,
-            urgency_score=urgency_score,
+            urgency="P3", urgency_score=1,
             daily_urgency_escalation=hazard_score >= 0.45,
             daily_urgency_increment=MAX_DAILY_URGENCY_INCREMENT if hazard_score >= 0.45 else 0.0,
-            escalation_reason="Secondary issue routed automatically from verified multi-issue citizen intake.",
+            escalation_reason=None,
             sla_hours=pol.default_sla_hours,
-            confidence=0.9,
+            confidence=0.65,
             jurisdiction_clear=True,
             ward_or_gp=str(ward_or_gp) if ward_or_gp else None,
             issue_summary=focused_desc[:490] if len(focused_desc) >= 5 else f"{pol.service}: {focused_desc}",
             rationale="Classified from separated multi-issue citizen complaint details.",
         )
-        return fallback.model_dump()
+        from jansahayak.rules.severity import ground_triage
+        return ground_triage(fallback.model_dump(), {"canonical": {"merged_description": focused_desc}})
 
     def _dispatch_single_secondary_issue(
         self,
@@ -254,10 +263,8 @@ class JanSahayakService:
         )
 
         sec_sig = detect_civic_signal(desc)
-        sec_hazard = max(
-            float(issue_item.get("hazard_score") or 0.0),
-            float(sec_sig["hazard_score"]) if sec_sig else 0.0,
-        )
+        citizen_words = " ".join(str(m.get("text", "")) for m in values.get("conversation_history") or [] if m.get("role") == "citizen")
+        sec_hazard = float(sec_sig["hazard_score"]) if sec_sig and any(k in citizen_words.lower() for k in sec_sig["keywords"]) else 0.0
         sec_hazard_cat = sec_sig.get("hazard_category") if sec_sig else None
 
         sec_canon = dict(base_canon)
@@ -269,12 +276,13 @@ class JanSahayakService:
 
         sec_state: dict[str, Any] = {
             "thread_id": thread_id,
+            "guardrail_flags": values.get("guardrail_flags") or [],
             "citizen_hash": values.get("citizen_hash"),
             "channel": values.get("channel") or "web",
             "canonical": sec_canon,
             "raw_payload": values.get("raw_payload") or {},
             "delta_payload": values.get("delta_payload"),
-            "conversation_history": values.get("conversation_history") or [],
+            "conversation_history": [{"role":"citizen", "text": focused_desc}],
             "audio_result": values.get("audio_result"),
             "vision_result": values.get("vision_result"),
             "hazard_score": sec_hazard,
@@ -298,7 +306,7 @@ class JanSahayakService:
         rules_node = make_rules_engine_node(self.repo)
         dispatch_node = make_dispatch_analytics_node(self.repo)
 
-        if sec_hazard >= self.settings.hazard_p0_threshold and sec_canon.get("location") is not None:
+        if sec_hazard >= self.settings.hazard_p0_threshold and sec_canon.get("location") is not None and "instruction_filtered" not in sec_state["guardrail_flags"]:
             mapping = get_hazard_desk_mapping(sec_hazard_cat)
             key = (mapping.department, mapping.service)
             if key in seen_keys:
@@ -330,6 +338,17 @@ class JanSahayakService:
                 return None
             seen_keys.add(key)
 
+            from jansahayak.nodes.dispatch import make_confidence_gate_router
+            if make_confidence_gate_router(self.settings)(sec_state) == "hitl_operator":
+                import hashlib
+                child = thread_id + "-" + hashlib.sha256("|".join(key).encode()).hexdigest()[:12]
+                sec_state["thread_id"] = child
+                sec_state["parent_thread_id"] = thread_id
+                cfg = self._config(child)
+                if not self.graph.get_state(cfg).values:
+                    self.graph.update_state(cfg, sec_state, as_node="triage_ready")
+                    self.graph.invoke(None, config=cfg)
+                return self._inspect_thread(child)
             self._apply_node_update(sec_state, make_geo_semantic_radar_node(self.settings, self.adapters, self.repo)(sec_state))
             geo_action = route_geo_match(sec_state)
             if geo_action == "fold_case":
@@ -384,7 +403,7 @@ class JanSahayakService:
                 issue_item=issue_item,
                 seen_keys=seen_keys,
             )
-            if outcome and outcome.get("dispatch_result"):
+            if outcome:
                 dispatched.append(outcome)
 
         if not dispatched:
@@ -401,10 +420,22 @@ class JanSahayakService:
 
     def submit_grievance(self, req: IntakeRequest) -> dict[str, Any]:
         thread_id = req.thread_id or f"THR-{uuid.uuid4().hex[:12].upper()}"
+        from jansahayak.privacy import compute_citizen_hash
+        from jansahayak.guardrails import clean_input
+        payload = req.payload.model_dump()
+        citizen_hash = compute_citizen_hash(payload.pop("citizen_id"), self.settings.citizen_hmac_secret)
+        flags, count = [], 0
+        for field in ("text", "ward_or_gp", "landmark"):
+            if payload.get(field):
+                payload[field], flagged, n = clean_input(payload[field])
+                count += n
+                if flagged and not flags:
+                    flags.append("instruction_filtered")
         initial_state = {
+            "citizen_hash": citizen_hash, "redactions": count, "guardrail_flags": flags,
             "thread_id": thread_id,
             "turn": 0,
-            "raw_payload": req.payload.model_dump(),
+            "raw_payload": payload,
             "clarify_retries": 0,
             "json_retries": 0,
             "human_verified": False,
@@ -430,8 +461,18 @@ class JanSahayakService:
         pending = info.get("pending_interrupt") or {}
         if pending.get("interrupt_type") != "ACTIVE_CLARIFICATION":
             raise ValueError(f"Thread {thread_id} is not awaiting ACTIVE_CLARIFICATION (status={info['status']})")
+        from jansahayak.guardrails import clean_input
+        reply = req.reply.model_dump()
+        flagged, count = False, 0
+        for field in ("text", "conflict_explanation", "ward_or_gp", "landmark"):
+            if reply.get(field):
+                reply[field], detected, n = clean_input(reply[field])
+                count += n
+                flagged |= detected
+        reply["_filtered"] = flagged
+        reply["_masked"] = count
         self.graph.invoke(
-            Command(resume=req.reply.model_dump()),
+            Command(resume=reply),
             config=self._config(
                 thread_id,
                 run_name="jansahayak.clarify_resume",
@@ -451,7 +492,7 @@ class JanSahayakService:
                 thread_id,
                 run_name="jansahayak.hitl_triage_resume",
                 tags=["hitl_triage"],
-                metadata={"operator_id": req.operator_id},
+
             ),
         )
         return self._finalize_after_invoke(thread_id)
@@ -467,7 +508,7 @@ class JanSahayakService:
                 thread_id,
                 run_name="jansahayak.hitl_operator_resume",
                 tags=["hitl_operator", req.action],
-                metadata={"operator_id": req.operator_id, "action": req.action},
+                metadata={"action": req.action},
             ),
         )
         return self._finalize_after_invoke(thread_id)
@@ -481,7 +522,8 @@ class JanSahayakService:
             return reports
         legacy = {
             r["report_id"]: r for r in reports
-            if r["report_id"] and (not r["details"] or r["report_id"].startswith("DSP-"))
+            if r["report_id"] and not any((r["details"] or {}).get(field) for field in
+                                          ("description", "citizen_text", "transcript", "media_description"))
         }
         if not legacy:
             return reports
@@ -500,7 +542,12 @@ class JanSahayakService:
                     canonical = dict(state.get("canonical") or {})
                     if outcome is not state:
                         canonical["merged_description"] = outcome.get("issue_description")
-                    report["details"] = submission_details({**state, **outcome, "canonical": canonical})
+                    snapshot = submission_details({**state, **outcome, "canonical": canonical})
+                    summary = mask_pii(str(triage["issue_summary"]))[0] if triage.get("issue_summary") else report["summary"]
+                    details = {**(report["details"] or {}), **snapshot}
+                    if summary != report["summary"] or details != report["details"]:
+                        self.repo.save_recovered_report(case_id, report["report_id"], summary, snapshot)
+                        report.update(summary=summary, details=details)
             if not legacy:
                 break
         return reports

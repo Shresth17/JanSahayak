@@ -7,5 +7,11 @@ const EMERGENCY_PATTERNS: RegExp[] = [
 ];
 
 export function hasEmergencyHint(text: string): boolean {
-  return EMERGENCY_PATTERNS.some((pattern) => pattern.test(text.normalize("NFC")));
+  return text.normalize("NFC").split(/[,.;।]|\bbut\b|लेकिन/iu).some(clause => {
+    const facts = clause
+      .replace(/\b(?:no|not|without|prevent)\s+(?:a\s+|any\s+)?(?:fire|smoke|fight(?:ing)?|gas leak|live wire|attack)\b/giu, "")
+      .replace(/\bfire\s+(?:safety|drill|poster|station|extinguisher|training|department)\b/giu, "")
+      .replace(/(?:आग|लड़ाई|मारपीट|झगड़ा)(?: लगी| हो रही)?\s*(?:नहीं|नाहीं|नाइ)/gu, "");
+    return EMERGENCY_PATTERNS.some(pattern => pattern.test(facts));
+  });
 }

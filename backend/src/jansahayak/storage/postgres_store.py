@@ -16,6 +16,7 @@ from jansahayak.reports import LEGACY_DISPATCHES_SQL, historical_dispatch_report
 from jansahayak.urgency import normalize_initial_urgency_score
 from jansahayak.storage.case_queue import read_case_page
 from jansahayak.storage.base import (
+    CaseGroup,
     URGENCY_BASE_PRIORITY,
     URGENCY_DEFAULT_SCORE,
     URGENCY_MIN_SCORE,
@@ -44,13 +45,31 @@ def _vec_literal(vec: list[float]) -> str:
     return "[" + ",".join(f"{v:.6f}" for v in vec) + "]"
 
 
-class PostgresCaseRepository:
+from contextlib import contextmanager
+from jansahayak.storage.safeguards import SafeguardRepository, SCHEMA
+
+
+class PostgresCaseRepository(SafeguardRepository):
     """Production repository using PostGIS ST_DWithin and pgvector cosine similarity."""
+
+    postgres = True
+
+    @staticmethod
+    def sql(query):
+        return query.replace("?", "%s")
+
+    @contextmanager
+    def safety_cursor(self):
+        with self._connect() as conn, conn.cursor() as cur:
+            yield cur
 
     def __init__(self, dsn: str) -> None:
         self._dsn = dsn
         # Existing databases do not rerun docker-entrypoint init.sql.
         with self._connect() as conn, conn.cursor() as cur:
+            for statement in SCHEMA:
+                cur.execute(statement)
+            self.load_legacy_risk(cur)
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS case_reports (
                     case_id TEXT NOT NULL REFERENCES master_cases(case_id) ON DELETE CASCADE,
@@ -66,17 +85,20 @@ class PostgresCaseRepository:
             cur.execute("""
                 ALTER TABLE case_reports ADD COLUMN IF NOT EXISTS details JSONB,
                     ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ,
-                    ADD COLUMN IF NOT EXISTS closed_by TEXT
+                    ADD COLUMN IF NOT EXISTS closed_by TEXT,
+                    ADD COLUMN IF NOT EXISTS review_started_at TIMESTAMPTZ,
+                    ADD COLUMN IF NOT EXISTS review_started_by TEXT,
+                    ADD COLUMN IF NOT EXISTS resolution_notes TEXT
             """)
+            cur.execute(LEGACY_DISPATCHES_SQL)
+            for row in cur.fetchall():
+                report = historical_dispatch_report(row)
+                if report:
+                    cur.execute("""
+                        INSERT INTO case_reports (case_id, report_id, summary, kind, created_at, details, closed_at)
+                        VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s) ON CONFLICT DO NOTHING
+                    """, report)
             if migrate_reports:
-                cur.execute(LEGACY_DISPATCHES_SQL)
-                for row in cur.fetchall():
-                    report = historical_dispatch_report(row)
-                    if report:
-                        cur.execute("""
-                            INSERT INTO case_reports (case_id, report_id, summary, kind, created_at, details)
-                            VALUES (%s, %s, %s, %s, %s, %s::jsonb) ON CONFLICT DO NOTHING
-                        """, report)
                 # Preserve pre-migration closures without attributing them to a reviewing officer.
                 cur.execute("""
                     UPDATE case_reports r SET closed_at = COALESCE(m.closed_at, m.updated_at)
@@ -103,7 +125,7 @@ class PostgresCaseRepository:
                 """
                 SELECT p0_master_id, report_count, citizen_hashes
                 FROM p0_incidents
-                WHERE hazard_category = %s
+                WHERE p0_master_id NOT IN (SELECT incident FROM p0_reviews WHERE disposition IN ('dismissed','resolved')) AND hazard_category = %s
                   AND created_at >= NOW() - (%s || ' hours')::interval
                   AND ST_DWithin(geom, ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, %s)
                 ORDER BY created_at DESC
@@ -249,6 +271,8 @@ class PostgresCaseRepository:
         return bool(cur.fetchone()["inserted"])
 
     def _record_case_report(self, cur: Any, case_id: str, report_id: str | None, summary: str | None, kind: str, details: dict[str, Any] | None) -> None:
+        if details and details.get("severity"):
+            self.save_risk(cur, case_id, details["severity"])
         masked, _ = mask_pii((summary or "").strip())
         cur.execute(
             "INSERT INTO case_reports (case_id, report_id, summary, kind, details) VALUES (%s, %s, %s, %s, %s::jsonb) ON CONFLICT (case_id, report_id) DO NOTHING",
@@ -260,24 +284,47 @@ class PostgresCaseRepository:
         if cur.fetchone():
             raise PendingCaseReportsError(case_id)
 
-    def close_case_report(self, case_id: str, report_id: str, operator_id: str, actor_role: str) -> bool:
+    def close_case_report(self, case_id: str, report_id: str, operator_id: str, actor_role: str, resolution_notes: str | None = None) -> bool:
+        return self.update_report_review(case_id, report_id, operator_id, actor_role, close=True, notes=resolution_notes)
+
+    def update_report_review(self, case_id: str, report_id: str, operator_id: str, actor_role: str,
+                             *, close: bool = False, notes: str | None = None) -> bool:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT status, metadata_json FROM master_cases WHERE case_id = %s FOR UPDATE", (case_id,))
             master = cur.fetchone()
             if not master:
                 return False
             require_case_officer(master["status"], master["metadata_json"] or {}, actor_role)
-            cur.execute("""
-                UPDATE case_reports SET closed_by = CASE WHEN closed_at IS NULL THEN %s ELSE closed_by END,
-                    closed_at = COALESCE(closed_at, NOW())
-                WHERE case_id = %s AND report_id = %s AND kind <> 'original'
-            """, (operator_id, case_id, report_id))
-            return cur.rowcount == 1
+            now = datetime.now(timezone.utc)
+            if close:
+                cur.execute("""
+                    UPDATE case_reports SET closed_by = %s, closed_at = %s, resolution_notes = %s,
+                        review_started_at = COALESCE(review_started_at, %s), review_started_by = COALESCE(review_started_by, %s)
+                    WHERE case_id = %s AND report_id = %s AND kind <> 'original' AND closed_at IS NULL
+                """, (operator_id, now, notes, now, operator_id, case_id, report_id))
+            else:
+                cur.execute("""
+                    UPDATE case_reports SET review_started_at = COALESCE(review_started_at, %s),
+                        review_started_by = COALESCE(review_started_by, %s)
+                    WHERE case_id = %s AND report_id = %s AND kind <> 'original' AND closed_at IS NULL
+                """, (now, operator_id, case_id, report_id))
+            if cur.rowcount:
+                return True
+            # A retry on a closed report retains the first reviewer, closure and notes.
+            cur.execute("SELECT 1 FROM case_reports WHERE case_id = %s AND report_id = %s AND kind <> 'original'", (case_id, report_id))
+            return cur.fetchone() is not None
 
     def case_dispatch_threads(self, case_id: str) -> list[str]:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT DISTINCT thread_id FROM dispatch_events WHERE case_id = %s", (case_id,))
             return [r["thread_id"] for r in cur.fetchall()]
+
+    def save_recovered_report(self, case_id: str, report_id: str, summary: str, details: dict[str, Any]) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("""
+                UPDATE case_reports SET summary = %s, details = COALESCE(details, '{}'::jsonb) || %s::jsonb
+                WHERE case_id = %s AND report_id = %s
+            """, (summary, json.dumps(details), case_id, report_id))
 
     def list_case_reports(self, case_id: str) -> list[dict[str, Any]] | None:
         with self._connect() as conn, conn.cursor() as cur:
@@ -285,7 +332,7 @@ class PostgresCaseRepository:
             case = cur.fetchone()
             if not case:
                 return None
-            cur.execute("SELECT report_id, summary, kind, created_at, details, closed_at, closed_by FROM case_reports WHERE case_id = %s ORDER BY CASE WHEN kind = 'original' THEN 0 ELSE 1 END, created_at, report_id", (case_id,))
+            cur.execute("SELECT report_id, summary, kind, created_at, details, closed_at, closed_by, review_started_at, review_started_by, resolution_notes FROM case_reports WHERE case_id = %s ORDER BY CASE WHEN kind = 'original' THEN 0 ELSE 1 END, created_at, report_id", (case_id,))
             reports = [dict(row) for row in cur.fetchall()]
         if not any(row["kind"] == "original" for row in reports):
             reports.insert(0, {"report_id": None, "details": None, "closed_at": None, "closed_by": None, "summary": mask_pii(str(case["issue_summary"]))[0], "kind": "original", "created_at": case["created_at"]})
@@ -355,16 +402,8 @@ class PostgresCaseRepository:
 
             unique_count = old_count + 1
             merged_urgency = max_urgency(old_urgency, incoming_urgency)
-            corroborated_urgency = compute_escalated_urgency(
-                merged_urgency,
-                unique_count,
-                p2_threshold=p2_threshold,
-                p1_threshold=p1_threshold,
-                p0_threshold=p0_threshold,
-            )
-            candidate_score = max(old_score + 5.0, float(incoming_urgency_score or 0.0), URGENCY_MIN_SCORE.get(corroborated_urgency, 1.0))
-            new_score = min(100.0, round(candidate_score, 2))
-            new_urgency = max_urgency(corroborated_urgency, score_to_urgency_tier(new_score))
+            new_score = max(old_score, float(incoming_urgency_score or 0.0))
+            new_urgency = merged_urgency
             urgency_escalated = (
                 URGENCY_RANK.get(new_urgency, 0) > URGENCY_RANK.get(old_urgency, 0)
                 or new_score > old_score
@@ -444,16 +483,8 @@ class PostgresCaseRepository:
             if is_new:
                 unique_count = old_count + 1
                 merged_urgency = max_urgency(old_urgency, incoming_urgency)
-                corroborated_urgency = compute_escalated_urgency(
-                    merged_urgency,
-                    unique_count,
-                    p2_threshold=p2_threshold,
-                    p1_threshold=p1_threshold,
-                    p0_threshold=p0_threshold,
-                )
-                candidate_score = max(old_score + 5.0, float(incoming_urgency_score or 0.0), URGENCY_MIN_SCORE.get(corroborated_urgency, 1.0))
-                new_score = min(100.0, round(candidate_score, 2))
-                new_urgency = max_urgency(corroborated_urgency, score_to_urgency_tier(new_score))
+                new_score = max(old_score, float(incoming_urgency_score or 0.0))
+                new_urgency = merged_urgency
                 urgency_escalated = (
                     URGENCY_RANK.get(new_urgency, 0) > URGENCY_RANK.get(old_urgency, 0)
                     or new_score > old_score
@@ -779,7 +810,7 @@ class PostgresCaseRepository:
         case_id: str,
         decision: str,
         comment: str | None = None,
-        citizen_id: str | None = None,
+        citizen_hash: str | None = None,
     ) -> dict[str, Any] | None:
         now = datetime.now(timezone.utc)
         now_iso = now.isoformat()
@@ -800,13 +831,15 @@ class PostgresCaseRepository:
                 now=now,
             )
             meta = dict(row.get("metadata_json") or {})
+            if decision == "REOPEN" and row["status"] != "CLOSED":
+                raise PermissionError("Only a closed complaint can be reopened")
             meta, next_status, next_esc, v_status, audit_action, escalated_to_dm = apply_resolution_feedback(
                 meta=meta,
                 current_escalation=int(row["escalation_level"] or 0),
                 current_queue=row.get("assigned_queue"),
                 decision=decision,
                 comment=comment,
-                citizen_id=citizen_id,
+                citizen_hash=citizen_hash,
                 now_iso=now_iso,
             )
             if next_status == "CLOSED":
@@ -816,12 +849,6 @@ class PostgresCaseRepository:
             next_sla = int(row.get("sla_hours") or 48)
             if decision == "REOPEN":
                 if escalated_to_dm:
-                    eff_score, eff_urgency = bump_urgency_tier_and_score(
-                        eff_score,
-                        eff_urgency,
-                        min_tier="P0",
-                        min_boost=15.0,
-                    )
                     next_sla = min(next_sla, 6)
                     next_queue = "DM_ESCALATION_DESK"
                     cur.execute(
@@ -843,12 +870,6 @@ class PostgresCaseRepository:
                         ),
                     )
                 else:
-                    eff_score, eff_urgency = bump_urgency_tier_and_score(
-                        eff_score,
-                        eff_urgency,
-                        min_tier="P1",
-                        min_boost=15.0,
-                    )
                     next_sla = min(next_sla, 12)
                 cur.execute(
                     """
@@ -884,7 +905,7 @@ class PostgresCaseRepository:
                 "escalated_to_dm": escalated_to_dm,
                 "routed_to_operator": meta["citizen_verification"].get("routed_to_operator"),
                 "comment": comment,
-                "citizen_id": citizen_id,
+                "citizen_hash": citizen_hash,
             },
         )
         return self.get_case(case_id)
@@ -1045,22 +1066,18 @@ class PostgresCaseRepository:
     def list_case_page(
         self, *, page: int = 1, limit: int = 20, department: str | None = None,
         status: str | None = None, search: str | None = None, as_of: datetime | None = None,
-        summary_only: bool = False,
+        summary_only: bool = False, case_group: CaseGroup | None = None,
     ) -> dict[str, Any]:
         with self._connect() as conn, conn.cursor() as cur:
             conn.set_session(isolation_level="REPEATABLE READ", readonly=True)
             return read_case_page(
                 cur, postgres=True, hydrate=self._row_to_case, page=page, limit=limit,
                 department=department, status=status, search=search, as_of=as_of, summary_only=summary_only,
+                case_group=case_group,
             )
 
     def list_cases(self, limit: int = 100, as_of: datetime | None = None) -> list[dict[str, Any]]:
         return self.list_case_page(limit=limit, as_of=as_of)["cases"] if limit > 0 else []
-
-    def list_p0_incidents(self, limit: int = 100) -> list[dict[str, Any]]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT * FROM p0_incidents ORDER BY report_count DESC, updated_at DESC LIMIT %s", (limit,))
-            return [dict(r) for r in cur.fetchall()]
 
     def list_dm_audit_feed(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._connect() as conn, conn.cursor() as cur:
@@ -1079,35 +1096,6 @@ class PostgresCaseRepository:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT * FROM triage_corrections ORDER BY created_at DESC LIMIT %s", (limit,))
             return [dict(r) for r in cur.fetchall()]
-
-    def get_dashboard_stats(self) -> dict[str, Any]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT COUNT(*) AS cnt FROM master_cases")
-            total = cur.fetchone()["cnt"]
-            cur.execute("SELECT COUNT(*) AS cnt FROM master_cases WHERE status != 'CLOSED'")
-            active = cur.fetchone()["cnt"]
-            cur.execute("SELECT COUNT(*) AS cnt FROM master_cases WHERE status = 'REOPENED_L2'")
-            reopened = cur.fetchone()["cnt"]
-            cur.execute("SELECT COUNT(*) AS cnt FROM master_cases WHERE status = 'ESCALATED_DM'")
-            dm_escalated = cur.fetchone()["cnt"]
-            cur.execute("SELECT COUNT(*) AS cnt FROM p0_incidents")
-            p0s = cur.fetchone()["cnt"]
-            cur.execute("SELECT COUNT(*) AS cnt FROM dispatch_events")
-            dispatches = cur.fetchone()["cnt"]
-            cur.execute("SELECT department, COUNT(*) AS cnt FROM master_cases GROUP BY department")
-            depts = {r["department"]: r["cnt"] for r in cur.fetchall()}
-            cur.execute("SELECT urgency, COUNT(*) AS cnt FROM master_cases GROUP BY urgency")
-            urgencies = {r["urgency"]: r["cnt"] for r in cur.fetchall()}
-        return {
-            "total_master_cases": total,
-            "active_master_cases": active,
-            "reopened_l2_cases": reopened + dm_escalated,
-            "dm_escalated_cases": dm_escalated,
-            "p0_incidents": p0s,
-            "total_dispatches": dispatches,
-            "by_department": depts,
-            "by_urgency": urgencies,
-        }
 
     def _ensure_followup_table(self, cur: Any) -> None:
         cur.execute(

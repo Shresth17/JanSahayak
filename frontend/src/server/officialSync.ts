@@ -61,6 +61,7 @@ export const AgentOfficialCaseSchema = z
     issue_summary: z.string().nullish(),
     urgency: z.union([z.string(), z.number()]).nullish(),
     urgency_score: z.number().nullish(),
+    ranking_breakdown: z.record(z.string(),z.number()).optional(),
     base_urgency_score: z.number().nullish(),
     daily_urgency_escalation: z.boolean().nullish(),
     daily_urgency_increment: z.number().nullish(),

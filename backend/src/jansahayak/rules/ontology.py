@@ -14,6 +14,8 @@ class ServicePolicy:
     queue_name: str
     default_sla_hours: int
     radar_radius_m: float
+    max_corroboration_boost: int = 6
+    max_corroboration_tier: str = "P1"
 
 
 @dataclass(frozen=True)
@@ -33,7 +35,7 @@ DEPARTMENT_ONTOLOGY: dict[str, dict[str, ServicePolicy]] = {
             service="streetlight_repair",
             queue_name="QUEUE_ELEC_STREETLIGHT",
             default_sla_hours=48,
-            radar_radius_m=150.0,
+            radar_radius_m=150.0, max_corroboration_boost=4,
         ),
         "power_outage": ServicePolicy(
             department="Electricity & Streetlighting",
@@ -153,19 +155,19 @@ HAZARD_TO_DESK_MAP: dict[str, HazardDeskMapping] = {
 # Deterministic policy signals used for supplementary P0 hazard detection & cross-modal consistency checks
 _CIVIC_SIGNAL_PATTERNS: list[dict[str, Any]] = [
     {
-        "keywords": ("live wire", "electrocution", "sparking", "transformer blast", "exposed cable", "electric shock"),
+        "keywords": ("live wire", "electrocution", "sparking", "transformer blast", "exposed cable", "electric shock", "करंट दौड़ रहा", "तार में चिंगारी"),
         "service": "high_voltage_hazard",
         "hazard_score": 0.94,
         "hazard_category": "live_electrical_wire",
     },
     {
-        "keywords": ("gas leak", "cylinder blast", "fire", "smoke", "burning", "chemical spill"),
+        "keywords": ("gas leak", "cylinder blast", "on fire", "fire spreading", "there is a fire", "आग नहीं बुझ रही", "fire broke out", "building burning", "heavy smoke", "आग लगी", "आग लाग", "गैस रिसाव", "chemical spill"),
         "service": "fire_or_gas_hazard",
         "hazard_score": 0.95,
         "hazard_category": "fire_or_gas_leak",
     },
     {
-        "keywords": ("building collapse", "wall collapse", "sinkhole", "flash flood", "open manhole", "manhole open"),
+        "keywords": ("building collapse", "wall collapse", "sinkhole", "flash flood", "open manhole", "manhole open", "खुला मैनहोल", "इमारत गिर रही"),
         "service": "structural_or_manhole_hazard",
         "hazard_score": 0.91,
         "hazard_category": "structural_or_open_manhole",
@@ -236,11 +238,26 @@ def get_department_for_service(service: str) -> str:
     return "General Municipal Grievance"
 
 
+def keyword_positions(text, pattern):
+    for keyword in pattern["keywords"]:
+        for match in re.finditer(r"(?<!\w)" + re.escape(keyword) + r"(?!\w)", text, re.I):
+            if pattern.get("hazard_category"):
+                before = text[max(0, match.start()-48):match.start()]
+                after = text[match.end():match.end()+42]
+                if re.search(r"(?:\bno|\bnot|\bwithout|\bdrill for|\bposter about|\bfalse alarm[: ])\s+(?:an? |any )?$", before, re.I):
+                    continue
+                if re.search(r"\b(?:drill|poster|movie|training)\b[^,.;]*$", before, re.I):
+                    continue
+                if re.match(r"\s*(?:नहीं|नाहीं|नइखे|drill|poster|training|awareness|was a false alarm)", after, re.I):
+                    continue
+            yield match.start()
+
+
 def detect_civic_signal(text: str) -> dict[str, Any] | None:
     """Detect deterministic civic service & P0 safety signals from normalized text/transcripts."""
     lowered = text.lower()
     for pattern in _CIVIC_SIGNAL_PATTERNS:
-        if any(kw in lowered for kw in pattern["keywords"]):
+        if next(keyword_positions(lowered, pattern), None) is not None:
             return pattern
     return None
 
@@ -250,7 +267,7 @@ def detect_all_civic_signals(text: str) -> list[dict[str, Any]]:
     lowered = text.lower()
     matches_by_dept: dict[str, tuple[int, dict[str, Any]]] = {}
     for pattern in _CIVIC_SIGNAL_PATTERNS:
-        positions = [lowered.find(kw) for kw in pattern["keywords"] if kw in lowered]
+        positions = list(keyword_positions(lowered, pattern))
         if not positions:
             continue
         first_pos = min(positions)
@@ -341,11 +358,11 @@ def merge_llm_and_deterministic_issues(
                 "description": desc or title,
                 "department_hint": dept or None,
                 "service_hint": svc or None,
-                "hazard_score": float(raw.get("hazard_score") or 0.0),
+                "hazard_score": max((float(sig["hazard_score"]) for sig in detect_all_civic_signals(citizen_text) if sig["service"] == svc), default=0.0),
             }
         )
 
-    probe_text = f"{citizen_text}\n{synthesized_fallback}".strip()
+    probe_text = citizen_text.strip()
     deterministic = extract_deterministic_issue_items(probe_text)
     if len(normalized) <= 1 and len(deterministic) >= 2:
         represented_depts = {str(item.get("department_hint") or "") for item in normalized if item.get("department_hint")}
@@ -403,16 +420,7 @@ def get_service_policy(department: str, service: str) -> ServicePolicy:
     dept_services = DEPARTMENT_ONTOLOGY.get(department)
     if dept_services and service in dept_services:
         return dept_services[service]
-    if dept_services:
-        return next(iter(dept_services.values()))
-    slug = department.upper().replace(" ", "_").replace("&", "AND")[:28]
-    return ServicePolicy(
-        department=department,
-        service=service,
-        queue_name=f"QUEUE_{slug}",
-        default_sla_hours=48,
-        radar_radius_m=350.0,
-    )
+    raise ValueError("Unknown municipal department/service pair")
 
 
 def get_dynamic_radar_radius(department: str, service: str) -> float:

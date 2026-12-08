@@ -36,6 +36,7 @@ def submission_details(state: AgentState) -> dict[str, Any]:
             attachments.append(item)
     details = {
         "description": canonical.get("merged_description"),
+        "severity": triage.get("severity_signals") or None,
         "citizen_text": "\n".join(citizen_messages) or raw.get("text"),
         "attachments": attachments or None,
         "transcript": (state.get("audio_result") or {}).get("transcript"),
@@ -60,14 +61,32 @@ def submission_details(state: AgentState) -> dict[str, Any]:
     }
 
 
-# Dispatch receipts existed before per-submission history. Only recover receipts
-# older than that case's first history row, so a saved complaint is never counted twice.
+# Prefer the dispatch/ticket identity. For older snapshots without a ticket ID,
+# only recover receipts that predate potentially matching snapshots of the same kind.
 LEGACY_DISPATCHES_SQL = """
-    SELECT d.case_id, d.dispatch_id, d.queue_name, d.receipt_json, d.created_at, m.issue_summary
-    FROM dispatch_events d JOIN master_cases m ON m.case_id = d.case_id
-    LEFT JOIN (SELECT case_id, MIN(created_at) AS first_report FROM case_reports GROUP BY case_id) h
-        ON h.case_id = d.case_id
-    WHERE h.first_report IS NULL OR d.created_at < h.first_report
+    WITH receipts AS (
+        SELECT d.*, receipt_json ->> 'ticket_id' AS ticket,
+               CASE receipt_json -> 'metadata' ->> 'case_action'
+                   WHEN 'FOLD' THEN 'merged' WHEN 'FAKE_CLOSURE' THEN 'recurrence'
+                   WHEN 'NEW_CASE' THEN 'original' END AS kind
+        FROM dispatch_events d WHERE NOT d.is_p0
+    ), submissions AS (
+        SELECT receipts.*, ROW_NUMBER() OVER (
+            PARTITION BY case_id, COALESCE(ticket, dispatch_id) ORDER BY created_at, dispatch_id
+        ) AS occurrence FROM receipts WHERE kind IS NOT NULL
+    )
+    SELECT d.case_id, d.dispatch_id, d.queue_name, d.receipt_json, d.created_at, m.issue_summary,
+           CASE WHEN m.status IN ('CLOSED', 'RESOLVED') THEN COALESCE(m.closed_at, m.updated_at) END AS historical_closure
+    FROM submissions d JOIN master_cases m ON m.case_id = d.case_id
+    WHERE d.occurrence = 1 AND NOT EXISTS (
+        SELECT 1 FROM case_reports r WHERE r.case_id = d.case_id AND (
+            r.report_id = d.dispatch_id OR (r.details ->> 'ticket_id') = d.ticket OR
+            (r.kind = d.kind AND r.report_id NOT LIKE 'DSP-%' AND (
+                d.kind = 'original' OR
+                ((d.ticket IS NULL OR (r.details ->> 'ticket_id') IS NULL) AND r.created_at <= d.created_at)
+            ))
+        )
+    )
     ORDER BY d.created_at, d.dispatch_id
 """
 
@@ -87,4 +106,4 @@ def historical_dispatch_report(row: Any) -> tuple | None:
         "department": meta.get("department"), "service": meta.get("service"),
     }
     details = {k: mask_pii(str(v))[0] for k, v in details.items() if v}
-    return row["case_id"], row["dispatch_id"], mask_pii(summary)[0], kind, row["created_at"], json.dumps(details)
+    return row["case_id"], row["dispatch_id"], mask_pii(summary)[0], kind, row["created_at"], json.dumps(details), row["historical_closure"] if kind != "original" else None

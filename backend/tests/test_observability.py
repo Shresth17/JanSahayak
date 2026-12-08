@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from fastapi.testclient import TestClient
+from conftest import portal_client
 
 from jansahayak.api.app import create_app
 from jansahayak.config import Settings
@@ -69,7 +69,7 @@ def test_redact_raw_text_input_strips_unmasked_text() -> None:
 
 def test_health_reports_langsmith_fields(build_test_service) -> None:
     svc = build_test_service()
-    client = TestClient(create_app(svc))
+    client = portal_client(svc)
     resp = client.get("/health")
     assert resp.status_code == 200
     body = resp.json()

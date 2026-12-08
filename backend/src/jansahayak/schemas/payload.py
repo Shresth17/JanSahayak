@@ -27,6 +27,7 @@ class AudioInput(BaseModel):
 
 
 class VisionInput(BaseModel):
+    exif_location: GeoLocation | None = None
     file_path: str | None = None
     image_b64: str | None = None
     media_type: Literal["photo", "video", "document"] = "photo"
@@ -113,6 +114,7 @@ class CaseStatusUpdateRequest(BaseModel):
 
 
 class ReportClosureRequest(BaseModel):
+    resolution_notes: str | None = Field(default=None, min_length=5, max_length=1500)
     operator_id: str = Field(min_length=1)
     actor_role: Literal["DEPARTMENT_OFFICER", "DM", "ADMIN"]
 

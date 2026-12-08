@@ -18,7 +18,13 @@ export function mockCaseReports(caseId: string) {
       created_at: detail.createdAt,
       closed_at: closure?.closed_at ?? null,
       closed_by: closure?.closed_by ?? null,
-      details: { ticket_id: detail.trackingId, department: detail.primaryDepartment.label },
+      review_started_at: closure?.review_started_at ?? null,
+      review_started_by: closure?.review_started_by ?? null,
+      resolution_notes: closure?.resolution_notes ?? null,
+      details: {
+        ticket_id: detail.trackingId, department: detail.primaryDepartment.label,
+        sla_hours: detail.eta && detail.eta.value * (detail.eta.unit === "days" ? 24 : 1),
+      },
     };
   });
 }

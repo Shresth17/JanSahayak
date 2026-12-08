@@ -19,6 +19,8 @@ class Settings(BaseSettings):
 
     # Privacy (Node 1) - set a 32+ byte random secret in .env
     citizen_hmac_secret: str = ""
+    backend_service_token: str = ""
+    submissions_per_hour: int = 30
 
     # LLM & VLM Providers (Node 3 & Vision Agent)
     llm_provider: Literal["ollama", "openai_compatible"] = "ollama"

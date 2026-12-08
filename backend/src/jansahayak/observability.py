@@ -16,6 +16,8 @@ def configure_langsmith(settings: Settings) -> bool:
     api_key = settings.langsmith_api_key.strip()
     enabled = bool(settings.langsmith_tracing and api_key)
 
+    os.environ["LANGSMITH_HIDE_INPUTS"] = "true"
+    os.environ["LANGSMITH_HIDE_OUTPUTS"] = "true"
     if enabled:
         os.environ["LANGSMITH_TRACING"] = "true"
         os.environ["LANGCHAIN_TRACING_V2"] = "true"
@@ -38,3 +40,7 @@ def redact_raw_text_input(inputs: dict[str, Any]) -> dict[str, Any]:
         "char_count": len(raw_text),
         "language_hint": inputs.get("language_hint"),
     }
+
+
+def hide_content(value: Any) -> dict:
+    return {}

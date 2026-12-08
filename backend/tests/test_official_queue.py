@@ -1,7 +1,7 @@
 """Officer queue order, database paging and filtering across page boundaries."""
 from datetime import datetime, timedelta, timezone
 
-from fastapi.testclient import TestClient
+from conftest import portal_client
 
 from jansahayak.api.app import create_app
 
@@ -27,7 +27,7 @@ def test_full_queue_is_filtered_and_ranked_before_paging(build_test_service, mon
         """, rows)
         repo._conn.execute("UPDATE master_cases SET issue_summary = 'पानी 50%_कम' WHERE case_id = 'JS-549'")
 
-    client = TestClient(create_app(svc))
+    client = portal_client(svc)
     endpoint = "/api/v1/official/cases"
     def get_page(**params):
         response = client.get(endpoint, params={"department": "water", "summary_only": True, **params})
@@ -85,3 +85,50 @@ def test_page_order_and_displayed_scores_follow_simulated_aging(build_test_servi
             detail = repo.get_case(case_id, as_of=as_of)
             assert (item["case_id"], item["rank"]) == (case_id, page)
             assert (item["urgency_score"], item["urgency"]) == (detail["urgency_score"], detail["urgency"])
+
+
+def test_officer_tabs_page_separately_and_follow_case_transitions(build_test_service):
+    svc = build_test_service()
+    repo = svc.repo
+    client = portal_client(svc)
+    endpoint = "/api/v1/official/cases"
+    now = datetime.now(timezone.utc)
+    ids = []
+    for i in range(25):
+        case_id, *_ = repo.create_master_case(
+            str(i), "Water", "supply", f"Pump {i}", "P2", 24, "Ward 1", None, None, [],
+        )
+        ids.append(case_id)
+        if i < 22:
+            with repo._conn:
+                repo._conn.execute(
+                    "UPDATE master_cases SET status=?, closed_at=?, urgency_score=? WHERE case_id=?",
+                    ("CLOSED" if i else "RESOLVED", (now - timedelta(days=i + 1)).isoformat() if i != 5 else None,
+                     40 + i, case_id),
+                )
+    repo.create_master_case("other", "Roads", "repair", "Pump road", "P1", 24, "Ward 1", None, None, [])
+
+    def page(group, **params):
+        res = client.get(endpoint, params={"case_group": group, "department": "water", "summary_only": True, **params})
+        assert res.status_code == 200
+        return res.json()
+
+    active = page("active")
+    assert {c["case_id"] for c in active["cases"]} == set(ids[22:])
+    assert (active["total"], active["active_total"], active["resolved_total"]) == (3, 3, 22)
+    first, second = page("resolved"), page("resolved", page=2)
+    assert (len(first["cases"]), len(second["cases"]), second["total_pages"]) == (20, 2, 2)
+    assert [c["case_id"] for c in first["cases"] + second["cases"]] == ids[:5] + ids[6:22] + [ids[5]]
+    assert second["cases"][-1]["closed_at"] is None
+    assert page("resolved", search=ids[24])["total"] == 0
+    assert page("active", search=ids[0])["resolved_total"] == 1
+    assert page("active", status="IN_PROGRESS")["active_total"] == 3
+    assert page("resolved", department="Roads")["total"] == 0
+
+    case_id = ids[24]
+    repo.update_case_status(case_id, status="CLOSED", operator_id="officer", notes="Water supply restored")
+    assert page("resolved")["cases"][0]["case_id"] == case_id
+    assert page("active", search=case_id)["total"] == 0
+    repo.update_case_status(case_id, status="REOPENED_L2", operator_id="officer", notes="Repair needs review")
+    assert page("active", status="REOPENED_L2")["cases"][0]["case_id"] == case_id
+    assert page("resolved", search=case_id)["total"] == 0

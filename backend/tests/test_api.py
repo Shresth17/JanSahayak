@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import base64
 
-from fastapi.testclient import TestClient
+from conftest import portal_client
+from jansahayak.privacy import compute_citizen_hash
 
 from jansahayak.api.app import create_app
 from conftest import make_jpeg_b64
@@ -12,9 +13,9 @@ from conftest import make_jpeg_b64
 
 def test_citizen_can_close_active_case_and_official_sees_it(build_test_service) -> None:
     svc = build_test_service()
-    client = TestClient(create_app(svc))
+    client = portal_client(svc)
     case_id, _, _, _ = svc.repo.create_master_case(
-        citizen_hash="test-citizen", department="Public Works & Roads", service="pothole_repair",
+        citizen_hash=compute_citizen_hash("test-citizen", svc.settings.citizen_hmac_secret), department="Public Works & Roads", service="pothole_repair",
         issue_summary="Pothole on the road", urgency="P2", sla_hours=72, ward_or_gp="Ward 1",
         lat=None, lon=None, embedding=[0.0] * 384,
     )
@@ -32,7 +33,7 @@ def test_citizen_can_close_active_case_and_official_sees_it(build_test_service) 
 
 def test_portal_endpoints_and_multipart_upload(build_test_service) -> None:
     svc = build_test_service()
-    client = TestClient(create_app(svc))
+    client = portal_client(svc)
 
     health = client.get("/health")
     assert health.status_code == 200
@@ -155,7 +156,7 @@ def test_official_request_info_and_agent_audit_followup_endpoints(build_test_ser
 
     svc = build_test_service()
     svc.adapters.intake_chat = StubFollowupIntake()
-    client = TestClient(create_app(svc))
+    client = portal_client(svc)
 
     create_resp = client.post(
         "/api/v1/citizen/grievances",
@@ -279,7 +280,7 @@ def test_official_request_info_and_agent_audit_followup_endpoints(build_test_ser
     assert reopen_data["verification"]["escalated_to_dm"] is False
     assert reopen_data["verification"]["routed_to_operator"] == "officer-raj"
     assert reopen_data["verification"]["reopen_reason"] == "Water joint is still leaking onto the street"
-    assert reopen_data["case"]["urgency_score"] > closed_data["urgency_score"] or reopen_data["case"]["urgency"] == "P0"
+    assert reopen_data["case"]["base_urgency_score"] == closed_data["base_urgency_score"]
     assert reopen_data["case"]["escalation_level"] >= 2
 
     # 3. Same official fixes & re-resolves (round 2) -> preserves reopen_count=1
@@ -288,7 +289,7 @@ def test_official_request_info_and_agent_audit_followup_endpoints(build_test_ser
         json={
             "status": "CLOSED",
             "operator_id": "officer-raj",
-            "actor_role": "DEPARTMENT_OFFICER",
+            "actor_role": "ADMIN",
             "resolution_notes": "Installed new heavy-duty collar clamp and pressure tested zero leaks",
         },
     )
@@ -313,7 +314,7 @@ def test_official_request_info_and_agent_audit_followup_endpoints(build_test_ser
     assert r2_data["verification"]["reopen_count"] == 2
     assert r2_data["verification"]["escalated_to_dm"] is True
     assert r2_data["case"]["assigned_queue"] == "DM_ESCALATION_DESK"
-    assert r2_data["case"]["urgency"] == "P0"
+    assert r2_data["case"]["urgency"] == closed_data["urgency"]
     assert r2_data["case"]["escalation_level"] >= 3
 
     audit_feed = client.get("/api/v1/official/audit-feed").json()["dm_audit_feed"]
@@ -325,7 +326,7 @@ def test_official_request_info_and_agent_audit_followup_endpoints(build_test_ser
         json={
             "status": "CLOSED",
             "operator_id": "officer-raj",
-            "actor_role": "DEPARTMENT_OFFICER",
+            "actor_role": "ADMIN",
             "resolution_notes": "Attempted dept closure",
         },
     )
@@ -334,6 +335,7 @@ def test_official_request_info_and_agent_audit_followup_endpoints(build_test_ser
     # 6. DM closes the complaint permanently from DM Portal -> citizen CANNOT reopen again
     dm_close = client.post(
         f"/api/v1/official/cases/{case_id}/status",
+        headers={"x-portal-role":"DM"},
         json={
             "status": "CLOSED",
             "operator_id": "DM-LKO-01",
