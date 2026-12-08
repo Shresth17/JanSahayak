@@ -27,6 +27,7 @@
     "chat": "Assistance Chat",
     "complaints": "My Complaints",
     "official": "Officials Portal",
+    "officerLogin": "Officer Login",
     "profile": "Profile",
     "newComplaint": "New complaint",
     "menu": "Menu",
@@ -160,6 +161,22 @@
     "selectPlaceholder": "Select...",
     "saveAndContinue": "Save and continue to chat",
     "skipToChat": "Skip and go to chat"
+  },
+  "complaintGuidance": {
+    "cardTitle": "Before you report a problem",
+    "cardBody": "Some matters use a different process. See a simple guide.",
+    "open": "See guide",
+    "title": "What can be treated as a grievance?",
+    "intro": "UP Jansunwai says the following are not treated as grievances on its portal:",
+    "rti": "Requests for information under the Right to Information (RTI) Act.",
+    "court": "Matters currently being heard by a court.",
+    "suggestion": "Suggestions by themselves.",
+    "assistance": "Requests only for financial assistance or a job.",
+    "employee": "Government employees' service matters, including transfers, until they have used the available options in their department.",
+    "unsure": "Not sure? You can still tell us your problem in your own words. This guide does not submit or reject your complaint.",
+    "source": "Read the UP Jansunwai notice (opens another website)",
+    "continue": "OK, tell my problem",
+    "close": "Close guidance"
   },
   "chat": {
     "emergencyCall": "Call 112",

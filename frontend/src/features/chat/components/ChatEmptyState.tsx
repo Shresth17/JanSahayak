@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl";
 import type { PortalConfig } from "@/core/api/schemas";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
 import { resolveLocalizedText } from "@/shared/i18n/registry";
+import { ComplaintScopeGuide } from "./ComplaintScopeGuide";
 
 export function ChatEmptyState({
   config,
@@ -23,7 +24,7 @@ export function ChatEmptyState({
   const disclaimer = resolveLocalizedText(config.disclaimer, locale);
 
   return (
-    <div className="flex flex-1 flex-col justify-center gap-7 overflow-y-auto px-5 py-8 sm:px-10">
+    <div className="flex flex-1 flex-col gap-6 overflow-y-auto px-5 py-8 sm:px-10">
       <div className="mx-auto max-w-xl space-y-4 text-center">
         <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10 text-primary">
           <MessageCircle className="h-8 w-8" aria-hidden="true" />
@@ -33,6 +34,10 @@ export function ChatEmptyState({
         </h2>
         <p className="text-sm leading-6 text-ink-secondary sm:text-base">{welcomeBody || t("emptySubtitle")}</p>
       </div>
+
+      {config.cartridgeId === "up-jansunwai-1076" ? (
+        <ComplaintScopeGuide browserTts={config.features.browserTts} />
+      ) : null}
 
       <div className="mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-3 rounded-2xl bg-surface-muted px-4 py-3 text-sm text-ink-secondary">
         <span className="flex items-center gap-2"><Mic className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />{t("gettingStartedHint")}</span>

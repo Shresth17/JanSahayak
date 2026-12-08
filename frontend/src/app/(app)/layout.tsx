@@ -23,6 +23,7 @@ import { Badge } from "@/shared/ui/Badge";
 import { memoryOutboxStore, PortalGuideButton, useAudioPlaybackStore, useChatStore } from "@/features/chat";
 import { Button } from "@/shared/ui/Button";
 import { LanguageSwitcher } from "@/shared/ui/LanguageSwitcher";
+import { OfficerPortalLink } from "@/shared/ui/OfficerPortalLink";
 import { cn } from "@/shared/utils/cn";
 
 export default function ProtectedAppLayout({
@@ -209,6 +210,9 @@ export default function ProtectedAppLayout({
       ) : null}
 
       <header className="sticky top-0 z-30 border-b border-border-subtle bg-surface/95 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl justify-end px-3 sm:px-4">
+          <OfficerPortalLink />
+        </div>
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-3 sm:px-4">
           <div className="flex min-w-0 flex-col items-start lg:flex-row lg:items-center lg:gap-2">
             <Link href="/" className="flex max-w-full items-center gap-2 rounded-lg px-1 py-1">
