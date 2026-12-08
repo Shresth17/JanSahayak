@@ -7,7 +7,7 @@ import { useTranslations } from "next-intl";
 import type { MessagePart } from "@/core/api/schemas";
 import { formatEta } from "@/core/format/eta";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
-import { ListenButton } from "../audio/ListenButton";
+import { MessageListenButton } from "../audio/MessageListenButton";
 import { inferBilingualMap, resolveBilingualText } from "./bilingualFallback";
 import { Badge } from "@/shared/ui/Badge";
 import { Button } from "@/shared/ui/Button";
@@ -36,13 +36,6 @@ export function TicketReceiptRenderer({
     part.eta && ctx.showEta !== false
       ? formatEta(part.eta, (key, vals) => t(key, vals))
       : null;
-
-  const primaryHi = primaryDeptMap?.hi ?? part.primaryDepartment.label;
-  const primaryEn = primaryDeptMap?.en ?? part.primaryDepartment.label;
-  const spokenSummaryByLocale = {
-    hi: `ट्रैकिंग आईडी ${part.trackingId}। मुख्य विभाग ${primaryHi}।`,
-    en: `Tracking ID ${part.trackingId}. Primary department ${primaryEn}.`,
-  };
 
   const handleCopy = async () => {
     try {
@@ -135,13 +128,7 @@ export function TicketReceiptRenderer({
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2 pt-1">
-        <ListenButton
-          clipId={`${ctx.messageId}_receipt_${part.trackingId}`}
-          audioUrl={part.audioUrl}
-          textFallback={spokenSummaryByLocale.hi}
-          textByLocale={spokenSummaryByLocale}
-          allowBrowserTts={ctx.browserTts}
-        />
+        <MessageListenButton part={part} messageId={ctx.messageId} browserTts={ctx.browserTts} />
         <Button type="button" size="md" variant="outline" onClick={() => void handleCopy()}>
           {copied ? (
             <Check className="h-4 w-4 text-success" aria-hidden="true" />

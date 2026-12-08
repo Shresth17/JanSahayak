@@ -6,7 +6,7 @@ import { useTranslations } from "next-intl";
 import type { GeoPoint, MessagePart } from "@/core/api/schemas";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
 import { useDeviceLocation } from "../attachments/useDeviceLocation";
-import { ListenButton } from "../audio/ListenButton";
+import { MessageListenButton } from "../audio/MessageListenButton";
 import { inferBilingualMap, resolveBilingualText } from "./bilingualFallback";
 import { Button } from "@/shared/ui/Button";
 import { Badge } from "@/shared/ui/Badge";
@@ -20,7 +20,6 @@ export function ClarifierPartRenderer({
 }: MessageRendererProps<ClarifierPart>): React.ReactElement {
   const t = useTranslations("chat");
   const locale = usePortalPreferences((s) => s.locale);
-  const voiceLocale = usePortalPreferences((s) => s.voiceLocale);
   const [optionalFeedbackNote, setOptionalFeedbackNote] = React.useState("");
   const isAnswered = Boolean(part.answered);
   const isLocationSlot = /loc|ward|gp|block|area|address|jurisdiction/i.test(part.slot);
@@ -39,7 +38,6 @@ export function ClarifierPartRenderer({
 
   const effectiveMap = part.question_i18n ?? inferBilingualMap(part.question);
   const displayQuestion = resolveBilingualText(part.question, effectiveMap, locale);
-  const spokenQuestion = resolveBilingualText(part.question, effectiveMap, voiceLocale);
 
   const displayReplies = part.quickReplies_i18n?.[locale] ?? part.quickReplies;
   const isResolutionCheck =
@@ -121,13 +119,7 @@ export function ClarifierPartRenderer({
         </div>
       </div>
 
-      <ListenButton
-        clipId={`${ctx.messageId}_clarifier_${part.interruptId}`}
-        audioUrl={part.audioUrl}
-        textFallback={spokenQuestion}
-        textByLocale={effectiveMap}
-        allowBrowserTts={ctx.browserTts}
-      />
+      <MessageListenButton part={part} messageId={ctx.messageId} browserTts={ctx.browserTts} />
 
       {isAnswered ? (
         <Badge variant="success">

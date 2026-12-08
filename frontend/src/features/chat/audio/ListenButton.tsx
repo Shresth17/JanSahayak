@@ -5,19 +5,20 @@ import { Pause, Volume2 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
 import { resolveLocalizedText } from "@/shared/i18n/registry";
-import { useAudioPlaybackStore } from "./audioPlaybackStore";
+import { Button } from "@/shared/ui/Button";
+import { PORTAL_GUIDE_ID, useAudioPlaybackStore } from "./audioPlaybackStore";
 
 function hasSpeechVoiceForLocale(locale: string): boolean {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+  if (typeof window === "undefined" || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") {
     return false;
   }
   const target = locale.toLowerCase();
   const voices = window.speechSynthesis.getVoices();
-  return voices.some((v) => v.lang.toLowerCase().startsWith(target));
+  return voices.length === 0 || voices.some((v) => v.lang.toLowerCase().startsWith(target));
 }
 
 function subscribeVoices(cb: () => void): () => void {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+  if (typeof window === "undefined" || !window.speechSynthesis) {
     return () => {};
   }
   const synth = window.speechSynthesis;
@@ -37,12 +38,14 @@ export function ListenButton({
   textFallback,
   textByLocale,
   allowBrowserTts = true,
+  header = false,
 }: {
   clipId: string;
   audioUrl?: string;
   textFallback?: string;
   textByLocale?: Record<string, string>;
   allowBrowserTts?: boolean;
+  header?: boolean;
 }): React.ReactElement | null {
   const t = useTranslations("chat.cards");
   // Listening language comes strictly from Profile preference (defaults to Hindi "hi"),
@@ -64,7 +67,8 @@ export function ListenButton({
   const canUseTtsFallback =
     !audioUrl && Boolean(allowBrowserTts) && Boolean(textFallback) && hasBrowserVoice;
 
-  if (!canUseRecordedAudio && !canUseTtsFallback) {
+  const playable = canUseRecordedAudio || canUseTtsFallback;
+  if (!header && !playable) {
     return null;
   }
 
@@ -83,19 +87,36 @@ export function ListenButton({
   const isThisPlaying = activeId === clipId && isPlaying;
   const isThisActive = activeId === clipId;
 
+  const toggle = () =>
+    togglePlay({
+      id: clipId,
+      audioUrl: preferSpeechOverMockTone ? undefined : audioUrl,
+      textFallback: preferSpeechOverMockTone || canUseTtsFallback ? spokenText : undefined,
+      locale: voiceLocale,
+      backupAudioUrl: preferSpeechOverMockTone ? audioUrl : undefined,
+    });
+
+  if (header) {
+    const chatPlaying = Boolean(activeId && activeId !== PORTAL_GUIDE_ID && isPlaying);
+    const label = chatPlaying ? t("stopReply") : t("listenLatestReply");
+    return (
+      <Button
+        size="sm"
+        onClick={chatPlaying ? useAudioPlaybackStore.getState().stopAll : toggle}
+        disabled={!playable && !chatPlaying}
+        aria-pressed={chatPlaying}
+        title={label}
+        aria-label={label}
+      >
+        {chatPlaying ? <Pause aria-hidden="true" /> : <Volume2 aria-hidden="true" />}
+        <span>{chatPlaying ? t("stopReply") : t("listenChat")}</span>
+      </Button>
+    );
+  }
   return (
     <button
       type="button"
-      onClick={() =>
-        togglePlay({
-          id: clipId,
-          audioUrl: preferSpeechOverMockTone ? undefined : audioUrl,
-          textFallback:
-            preferSpeechOverMockTone || canUseTtsFallback ? spokenText : undefined,
-          locale: voiceLocale,
-          backupAudioUrl: preferSpeechOverMockTone ? audioUrl : undefined,
-        })
-      }
+      onClick={toggle}
       aria-pressed={isThisPlaying}
       className="relative inline-flex min-h-12 items-center gap-2 overflow-hidden rounded-xl border border-border-strong bg-surface px-4 py-2 text-sm font-semibold text-ink hover:bg-surface-muted transition-colors cursor-pointer"
     >

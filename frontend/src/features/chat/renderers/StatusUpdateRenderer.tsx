@@ -7,7 +7,7 @@ import { useTranslations } from "next-intl";
 import type { MessagePart } from "@/core/api/schemas";
 import { formatEta } from "@/core/format/eta";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
-import { ListenButton } from "../audio/ListenButton";
+import { MessageListenButton } from "../audio/MessageListenButton";
 import { inferBilingualMap, resolveBilingualText } from "./bilingualFallback";
 import { Badge } from "@/shared/ui/Badge";
 import type { MessageRendererProps } from "./registry";
@@ -20,11 +20,9 @@ export function StatusUpdateRenderer({
 }: MessageRendererProps<StatusUpdatePart>): React.ReactElement {
   const t = useTranslations();
   const locale = usePortalPreferences((s) => s.locale);
-  const voiceLocale = usePortalPreferences((s) => s.voiceLocale);
   const noteMap = part.note_i18n ?? (part.note ? inferBilingualMap(part.note) : undefined);
 
   const displayNote = part.note ? resolveBilingualText(part.note, noteMap, locale) : undefined;
-  const spokenNote = part.note ? resolveBilingualText(part.note, noteMap, voiceLocale) : undefined;
 
   return (
     <div className="space-y-3 rounded-xl border border-border-subtle bg-canvas p-3.5 text-ink">
@@ -88,15 +86,7 @@ export function StatusUpdateRenderer({
         </ol>
       ) : null}
 
-      <ListenButton
-        clipId={`${ctx.messageId}_status_${part.trackingId}`}
-        audioUrl={part.audioUrl}
-        textFallback={
-          spokenNote ?? t("chat.cards.statusChanged", { from: part.from, to: part.to })
-        }
-        textByLocale={noteMap}
-        allowBrowserTts={ctx.browserTts}
-      />
+      <MessageListenButton part={part} messageId={ctx.messageId} browserTts={ctx.browserTts} />
     </div>
   );
 }

@@ -32,6 +32,8 @@
     "menu": "मेनू",
     "openConversations": "बातचीत सूची खोलें",
     "notifications": "सूचनाएं",
+    "listenPortalGuide": "पोर्टल की जानकारी सुनें",
+    "stopPortalGuide": "पोर्टल की जानकारी रोकें",
     "actionNeeded": "जानकारी आवश्यक",
     "markAllRead": "सभी पढ़ें",
     "noNotifications": "अधिकारी या एजेंट की कोई लंबित मांग नहीं है।",
@@ -196,6 +198,9 @@
       "unknownPartBody": "इसे देखने के लिए कृपया ऐप अपडेट करें।",
       "listen": "सुनें",
       "pauseAudio": "रोकें",
+      "listenChat": "जानकारी सुनें",
+      "listenLatestReply": "चैट का ताज़ा जवाब सुनें",
+      "stopReply": "जवाब रोकें",
       "playingAudio": "चल रहा है",
       "speakFallback": "पढ़कर सुनें",
       "agentTyping": "सहायक विवरण तैयार कर रहा है..."

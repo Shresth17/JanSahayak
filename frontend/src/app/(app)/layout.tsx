@@ -20,7 +20,7 @@ import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
 import { resolveLocalizedText } from "@/shared/i18n/registry";
 import { Alert } from "@/shared/ui/Alert";
 import { Badge } from "@/shared/ui/Badge";
-import { memoryOutboxStore, useAudioPlaybackStore, useChatStore } from "@/features/chat";
+import { memoryOutboxStore, PortalGuideButton, useAudioPlaybackStore, useChatStore } from "@/features/chat";
 import { Button } from "@/shared/ui/Button";
 import { LanguageSwitcher } from "@/shared/ui/LanguageSwitcher";
 import { cn } from "@/shared/utils/cn";
@@ -171,8 +171,9 @@ export default function ProtectedAppLayout({
     ? resolveLocalizedText(config.portalName, locale)
     : t("app.brandFallback");
 
+  const onChatPage = pathname === "/" || pathname.startsWith("/c/");
   const navItems = [
-    { href: "/", label: t("nav.chat"), icon: MessageSquare, active: pathname === "/" || pathname.startsWith("/c/") },
+    { href: "/", label: t("nav.chat"), icon: MessageSquare, active: onChatPage },
     {
       href: "/complaints",
       label: t("nav.complaints"),
@@ -209,14 +210,15 @@ export default function ProtectedAppLayout({
 
       <header className="sticky top-0 z-30 border-b border-border-subtle bg-surface/95 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-3 sm:px-4">
-          <Link href="/" className="flex items-center gap-2 rounded-lg px-1 py-1">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-sm font-bold text-primary-foreground">
-              JS
-            </span>
-            <span className="text-sm font-bold text-ink sm:text-base truncate max-w-44 sm:max-w-none">
-              {portalName}
-            </span>
-          </Link>
+          <div className="flex min-w-0 flex-col items-start lg:flex-row lg:items-center lg:gap-2">
+            <Link href="/" className="flex max-w-full items-center gap-2 rounded-lg px-1 py-1">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-sm font-bold text-primary-foreground">
+                JS
+              </span>
+              <span className="truncate text-sm font-bold text-ink sm:text-base">{portalName}</span>
+            </Link>
+            <PortalGuideButton onChatPage={onChatPage} />
+          </div>
 
           <nav aria-label="Primary" className="hidden items-center gap-1 md:flex">
             {navItems.map((item) => {

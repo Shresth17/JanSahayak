@@ -7,7 +7,7 @@ import { useTranslations } from "next-intl";
 import type { MessagePart } from "@/core/api/schemas";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
 import { resolveLocalizedText } from "@/shared/i18n/registry";
-import { ListenButton } from "../audio/ListenButton";
+import { MessageListenButton } from "../audio/MessageListenButton";
 import { Button } from "@/shared/ui/Button";
 import type { MessageRendererProps } from "./registry";
 
@@ -32,11 +32,6 @@ export function RedirectPartRenderer({
       : part.cta.label
     : undefined;
 
-  const spokenByLocale = {
-    hi: `${part.title_i18n?.hi ?? part.title}. ${part.body_i18n?.hi ?? part.body}`,
-    en: `${part.title_i18n?.en ?? part.title}. ${part.body_i18n?.en ?? part.body}`,
-  };
-
   return (
     <div className="space-y-3 rounded-xl border border-info/30 bg-info-soft p-3.5 text-ink">
       <div className="flex items-start gap-2.5">
@@ -49,13 +44,7 @@ export function RedirectPartRenderer({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <ListenButton
-          clipId={`${ctx.messageId}_redirect_${part.code}`}
-          audioUrl={part.audioUrl}
-          textFallback={`${part.title}. ${part.body}`}
-          textByLocale={spokenByLocale}
-          allowBrowserTts={ctx.browserTts}
-        />
+        <MessageListenButton part={part} messageId={ctx.messageId} browserTts={ctx.browserTts} />
         {part.cta && displayCtaLabel ? (
           <Button asChild size="md" variant="outline">
             <Link href={part.cta.href}>

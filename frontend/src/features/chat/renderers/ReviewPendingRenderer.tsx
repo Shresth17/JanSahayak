@@ -5,7 +5,7 @@ import { UserCheck } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { MessagePart } from "@/core/api/schemas";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
-import { ListenButton } from "../audio/ListenButton";
+import { MessageListenButton } from "../audio/MessageListenButton";
 import { inferBilingualMap, resolveBilingualText } from "./bilingualFallback";
 import type { MessageRendererProps } from "./registry";
 
@@ -17,11 +17,9 @@ export function ReviewPendingRenderer({
 }: MessageRendererProps<ReviewPendingPart>): React.ReactElement {
   const t = useTranslations("chat.cards");
   const locale = usePortalPreferences((s) => s.locale);
-  const voiceLocale = usePortalPreferences((s) => s.voiceLocale);
   const rawNote = part.note ?? t("reviewPendingDefault");
   const noteMap = part.note_i18n ?? inferBilingualMap(rawNote);
   const body = resolveBilingualText(rawNote, noteMap, locale);
-  const spokenBody = resolveBilingualText(rawNote, noteMap, voiceLocale);
 
   return (
     <div className="space-y-3 rounded-xl border border-border-subtle bg-surface-muted/70 p-3.5 text-ink">
@@ -33,13 +31,7 @@ export function ReviewPendingRenderer({
         </div>
       </div>
 
-      <ListenButton
-        clipId={`${ctx.messageId}_review`}
-        audioUrl={part.audioUrl}
-        textFallback={spokenBody}
-        textByLocale={noteMap}
-        allowBrowserTts={ctx.browserTts}
-      />
+      <MessageListenButton part={part} messageId={ctx.messageId} browserTts={ctx.browserTts} />
     </div>
   );
 }

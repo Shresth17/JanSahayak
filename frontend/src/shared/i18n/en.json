@@ -32,6 +32,8 @@
     "menu": "Menu",
     "openConversations": "Open conversations",
     "notifications": "Notifications",
+    "listenPortalGuide": "Listen to portal guide",
+    "stopPortalGuide": "Stop portal guide",
     "actionNeeded": "Action needed",
     "markAllRead": "Mark all read",
     "noNotifications": "No pending requests from officials or agent.",
@@ -196,6 +198,9 @@
       "unknownPartBody": "Update the app to view this item.",
       "listen": "Listen",
       "pauseAudio": "Pause",
+      "listenChat": "Listen to reply",
+      "listenLatestReply": "Listen to the latest chat reply",
+      "stopReply": "Stop reply",
       "playingAudio": "Playing",
       "speakFallback": "Listen",
       "agentTyping": "Assistant is preparing your response..."

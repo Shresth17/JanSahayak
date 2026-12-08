@@ -2,6 +2,8 @@
 
 import { create } from "zustand";
 
+export const PORTAL_GUIDE_ID = "portal-introduction";
+
 interface AudioPlaybackState {
   activeId: string | null;
   isPlaying: boolean;
@@ -13,6 +15,7 @@ interface AudioPlaybackState {
     audioUrl?: string;
     textFallback?: string;
     locale?: string;
+    rate?: number;
     backupAudioUrl?: string;
   }) => void;
   stopAll: () => void;
@@ -21,6 +24,7 @@ interface AudioPlaybackState {
 let sharedAudioEl: HTMLAudioElement | null = null;
 let ttsTimer: ReturnType<typeof setInterval> | null = null;
 let speakStartTimer: ReturnType<typeof setTimeout> | null = null;
+let speechWatchdog: ReturnType<typeof setTimeout> | null = null;
 let activeUtterance: SpeechSynthesisUtterance | null = null;
 
 function containsDevanagari(text: string): boolean {
@@ -58,6 +62,9 @@ function pickVoiceForLocale(
 
 function cleanupNativePlayers(): boolean {
   let cancelledSpeech = false;
+  const hadUtterance = activeUtterance !== null;
+  if (speechWatchdog) clearTimeout(speechWatchdog);
+  speechWatchdog = null;
   if (speakStartTimer) {
     clearTimeout(speakStartTimer);
     speakStartTimer = null;
@@ -74,14 +81,15 @@ function cleanupNativePlayers(): boolean {
     ttsTimer = null;
   }
   if (activeUtterance) {
+    activeUtterance.onstart = null;
     activeUtterance.onend = null;
     activeUtterance.onerror = null;
     activeUtterance = null;
   }
-  if (typeof window !== "undefined" && "speechSynthesis" in window) {
-    if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+  if (typeof window !== "undefined" && window.speechSynthesis) {
+    cancelledSpeech = Boolean(window.speechSynthesis.speaking || window.speechSynthesis.pending);
+    if (hadUtterance || cancelledSpeech) {
       window.speechSynthesis.cancel();
-      cancelledSpeech = true;
     }
   }
   return cancelledSpeech;
@@ -117,7 +125,7 @@ export const useAudioPlaybackStore = create<AudioPlaybackState>((set, get) => {
     };
 
     void audio.play().catch(() => {
-      set({ isPlaying: false });
+      if (sharedAudioEl === audio) set({ isPlaying: false });
     });
   };
 
@@ -133,7 +141,7 @@ export const useAudioPlaybackStore = create<AudioPlaybackState>((set, get) => {
       set({ activeId: null, isPlaying: false, progress: 0, currentTimeS: 0, durationS: 0 });
     },
 
-    togglePlay: ({ id, audioUrl, textFallback, locale, backupAudioUrl }) => {
+    togglePlay: ({ id, audioUrl, textFallback, locale, rate = 1, backupAudioUrl }) => {
       const state = get();
 
       // Pause/resume if toggling the currently active audio clip
@@ -164,11 +172,12 @@ export const useAudioPlaybackStore = create<AudioPlaybackState>((set, get) => {
       if (
         textFallback &&
         typeof window !== "undefined" &&
-        "speechSynthesis" in window &&
+        window.speechSynthesis &&
         typeof SpeechSynthesisUtterance !== "undefined"
       ) {
         const speechText = normalizeTextForSpeech(textFallback);
         const utterance = new SpeechSynthesisUtterance(speechText || textFallback);
+        utterance.rate = rate;
         const voices = window.speechSynthesis.getVoices();
         const devRatio = getDevanagariLetterRatio(speechText);
         const hasLatin = /[A-Za-z]/.test(speechText);
@@ -189,7 +198,13 @@ export const useAudioPlaybackStore = create<AudioPlaybackState>((set, get) => {
         activeUtterance = utterance;
         set({ activeId: id, isPlaying: true, progress: 15, currentTimeS: 0, durationS: 0 });
 
+        const clearWatchdog = () => {
+          if (speechWatchdog) clearTimeout(speechWatchdog);
+          speechWatchdog = null;
+        };
+        utterance.onstart = clearWatchdog;
         utterance.onend = () => {
+          clearWatchdog();
           if (ttsTimer) {
             clearInterval(ttsTimer);
             ttsTimer = null;
@@ -200,7 +215,8 @@ export const useAudioPlaybackStore = create<AudioPlaybackState>((set, get) => {
           }
         };
 
-        utterance.onerror = () => {
+        const handleSpeechError = () => {
+          clearWatchdog();
           if (ttsTimer) {
             clearInterval(ttsTimer);
             ttsTimer = null;
@@ -214,6 +230,7 @@ export const useAudioPlaybackStore = create<AudioPlaybackState>((set, get) => {
             set({ activeId: null, isPlaying: false, progress: 0 });
           }
         };
+        utterance.onerror = handleSpeechError;
 
         ttsTimer = setInterval(() => {
           if (get().activeId === id && get().isPlaying) {
@@ -225,7 +242,16 @@ export const useAudioPlaybackStore = create<AudioPlaybackState>((set, get) => {
           if (window.speechSynthesis.paused) {
             window.speechSynthesis.resume();
           }
-          window.speechSynthesis.speak(utterance);
+          speechWatchdog = setTimeout(() => {
+            if (activeUtterance !== utterance || window.speechSynthesis.speaking) return;
+            cleanupNativePlayers();
+            handleSpeechError();
+          }, 4000);
+          try {
+            window.speechSynthesis.speak(utterance);
+          } catch {
+            handleSpeechError();
+          }
         };
 
         // Delay briefly after cancel() so Chromium doesn't drop the new utterance

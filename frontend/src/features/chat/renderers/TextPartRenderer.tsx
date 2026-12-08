@@ -3,7 +3,7 @@
 import * as React from "react";
 import type { MessagePart } from "@/core/api/schemas";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
-import { ListenButton } from "../audio/ListenButton";
+import { MessageListenButton } from "../audio/MessageListenButton";
 import { inferBilingualMap, resolveBilingualText } from "./bilingualFallback";
 import type { MessageRendererProps } from "./registry";
 
@@ -49,14 +49,10 @@ function renderInlineFormatting(line: string): React.ReactNode[] {
  */
 export function TextPartRenderer({ part, ctx }: MessageRendererProps<TextPart>): React.ReactElement {
   const locale = usePortalPreferences((s) => s.locale);
-  const voiceLocale = usePortalPreferences((s) => s.voiceLocale);
   const effectiveMap = part.text_i18n ?? (!ctx.isCitizen ? inferBilingualMap(part.text) : undefined);
 
   const displayText = !ctx.isCitizen
     ? resolveBilingualText(part.text, effectiveMap, locale)
-    : part.text;
-  const spokenFallback = !ctx.isCitizen
-    ? resolveBilingualText(part.text, effectiveMap, voiceLocale)
     : part.text;
 
   const lines = displayText.split("\n");
@@ -71,13 +67,7 @@ export function TextPartRenderer({ part, ctx }: MessageRendererProps<TextPart>):
         ))}
       </div>
       {!ctx.isCitizen || part.audioUrl ? (
-        <ListenButton
-          clipId={`${ctx.messageId}_text`}
-          audioUrl={part.audioUrl}
-          textFallback={spokenFallback}
-          textByLocale={effectiveMap}
-          allowBrowserTts={!ctx.isCitizen && ctx.browserTts}
-        />
+        <MessageListenButton part={part} messageId={ctx.messageId} browserTts={ctx.browserTts} isCitizen={ctx.isCitizen} />
       ) : null}
     </div>
   );
