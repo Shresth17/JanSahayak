@@ -155,6 +155,7 @@ export const KnownMessagePartSchema = z.discriminatedUnion("kind", [
     kind: z.literal("text"),
     text: z.string(),
     text_i18n: z.record(z.string(), z.string()).optional(),
+    safety_notice: z.literal("emergency_112").optional(),
     lang: z.string().optional(),
     audioUrl: z.string().optional(),
   }),

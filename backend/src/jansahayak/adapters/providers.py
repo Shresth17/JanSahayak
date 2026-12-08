@@ -502,9 +502,9 @@ class TriageLLMAdapterImpl:
             '  "service": string,\n'
             '  "department": string,\n'
             '  "urgency": "P0" | "P1" | "P2" | "P3",\n'
-            '  "urgency_score": number (1..100; P3=1..34, P2=35..64, P1=65..84, P0=85..100),\n'
+            '  "urgency_score": number (initial score: P3=1..34, P2=35..64, P1=65..84, P0=85..95; do not assign 100 to a new report),\n'
             '  "daily_urgency_escalation": boolean (true if the issue worsens or creates growing safety/structural risk each day it remains unseen before work starts, e.g. big pothole, damaged school building, burst water pipe, open drain; false for chronic/slow-changing issues like ambient air pollution or routine requests),\n'
-            '  "daily_urgency_increment": number (0..25; points out of 100 to add per unseen day if daily_urgency_escalation is true, MUST be 0 if false),\n'
+            '  "daily_urgency_increment": number (1..3 points per unseen day only if daily_urgency_escalation is true; MUST be 0 if false),\n'
             '  "escalation_reason": string or null (brief explanation of why daily escalation is enabled or disabled),\n'
             '  "sla_hours": integer (1..720),\n'
             '  "confidence": float (0.0..1.0),\n'
@@ -513,6 +513,9 @@ class TriageLLMAdapterImpl:
             '  "issue_summary": string (5..500 chars),\n'
             '  "rationale": non-empty string (10..500 chars explaining the classification and urgency)\n'
             "}\n"
+            "Assess severity from the evidence: consider immediate danger to life, exposure, impact, and whether the problem is getting worse. "
+            "Use P0 only for an imminent life-safety emergency, P1 for serious urgent harm, P2 for ordinary actionable problems, and P3 for low-impact requests. "
+            "Do not invent danger or choose the top score without evidence. Choose 1 daily point for gradual deterioration, 2 for significant worsening, and 3 only for rapidly worsening risk.\n"
             f"Use this municipal ontology whenever applicable:\n{ontology_ref}"
         )
         user_msg = f"Canonical multimodal intake:\n{json.dumps(canonical, ensure_ascii=False)}"

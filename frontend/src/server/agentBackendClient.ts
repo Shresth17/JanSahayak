@@ -8,6 +8,7 @@ import type {
   MultipartPayload,
 } from "@/core/api/backendClient";
 import { AppError } from "@/core/api/errors";
+import { hasEmergencyHint } from "@/core/chat/emergency";
 import {
   isMessagePartKind,
   SendMessageMetaSchema,
@@ -42,6 +43,7 @@ import {
   applyCitizenResolutionDecisionToStore,
   buildEscalationLadder,
   classifyResolutionDecision,
+  clearClosedCaseRequests,
   formatDisplayLabel,
   hasDevanagari,
   markNotificationsForCaseRead,
@@ -173,6 +175,8 @@ const AgentThreadResponseSchema = z
     master_case_id: z.string().nullish(),
     case_action: z.string().nullish(),
     is_p0_emergency: z.boolean().nullish().default(false),
+    emergency_warning: z.boolean().nullish().default(false),
+    conversation_history: z.array(z.object({ role: z.string(), text: z.string().optional(), content: z.string().optional() }).passthrough()).nullish().default([]),
     escalation_level: z.number().nullish().default(0),
     unique_reporter_count: z.number().int().nonnegative().nullish().default(1),
     priority_score: z.number().nullish(),
@@ -1467,6 +1471,35 @@ export class AgentBackendClient implements BackendClient {
     const thread = store.messages.get(conversationId) ?? [];
     const nowIso = new Date().toISOString();
 
+    const lastCitizenTurn = [...(res.conversation_history ?? [])].reverse().find((item) => item.role === "citizen");
+    const needsEmergencyAdvice = Boolean(res.emergency_warning || res.is_p0_emergency ||
+      res.dispatches?.some((outcome) => outcome.is_p0_emergency) ||
+      hasEmergencyHint(lastCitizenTurn?.text ?? lastCitizenTurn?.content ?? ""));
+    const hasAdvice = thread.some((message) => message.parts.some((part) =>
+      isMessagePartKind(part, "text") && part.safety_notice === "emergency_112",
+    ));
+    if (needsEmergencyAdvice && !hasAdvice) {
+      const advice: ChatMessage = {
+        id: `msg_${crypto.randomUUID().slice(0, 10)}`,
+        conversation_id: conversationId,
+        role: "agent",
+        created_at: nowIso,
+        status: "delivered",
+        parts: [{
+          kind: "text",
+          safety_notice: "emergency_112",
+          text: "If someone is in immediate danger, move to a safe place if possible and call 112 now. You do not need to finish this complaint first. This app does not call or alert emergency services for you.",
+          text_i18n: {
+            en: "If someone is in immediate danger, move to a safe place if possible and call 112 now. You do not need to finish this complaint first. This app does not call or alert emergency services for you.",
+            hi: "यदि किसी को तुरंत खतरा है, तो संभव हो तो सुरक्षित जगह पर जाएं और अभी 112 पर कॉल करें। पहले शिकायत पूरी करना ज़रूरी नहीं है। यह ऐप आपकी ओर से आपातकालीन सेवा को कॉल या सूचना नहीं देता है।",
+          },
+        }],
+      };
+      thread.push(advice);
+      store.messages.set(conversationId, thread);
+      emitStoreSseEvent(conversationId, { type: "message", id: `evt_${crypto.randomUUID().slice(0, 8)}`, message: advice });
+    }
+
     const interruptType = res.pending_interrupt?.interrupt_type?.toUpperCase() ?? "";
     const isActiveClarification =
       res.status === "INTERRUPTED_ACTIVE_CLARIFICATION" ||
@@ -1640,7 +1673,11 @@ export class AgentBackendClient implements BackendClient {
       if (seenTrackingIds.has(built.trackingId)) continue;
       seenTrackingIds.add(built.trackingId);
       builtOutcomes.push(built);
-      store.tickets.set(built.trackingId, { ownerUserId: userId, detail: built.ticketDetail });
+      const existing = store.tickets.get(built.trackingId);
+      const ticketKey = existing && existing.ownerUserId !== userId
+        ? `${userId}:${built.trackingId}`
+        : built.trackingId;
+      store.tickets.set(ticketKey, { ownerUserId: userId, detail: built.ticketDetail });
     }
 
     const firstBuilt = builtOutcomes[0];
@@ -2079,9 +2116,10 @@ export class AgentBackendClient implements BackendClient {
 
     let matchedKey: string | undefined;
     let record = store.tickets.get(trackingId);
-    if (record) {
+    if (record?.ownerUserId === me.user_id) {
       matchedKey = trackingId;
     } else {
+      record = undefined;
       for (const [key, entry] of store.tickets.entries()) {
         if (
           entry.ownerUserId === me.user_id &&
@@ -2113,6 +2151,43 @@ export class AgentBackendClient implements BackendClient {
     }
 
     return record.detail;
+  }
+
+  async closeTicket(accessToken: string, trackingId: string, ctx: BackendRequestContext): Promise<TicketDetail> {
+    // getTicket checks ownership against the authenticated portal session.
+    const ticket = await this.getTicket(accessToken, trackingId, ctx);
+    const me = await this.mock.getMe(accessToken, ctx);
+    const caseId = ticket.masterIncidentId ?? ticket.trackingId;
+    if (caseId.startsWith("P0-")) {
+      throw new AppError({ status: 409, code: "CONFLICT", messageKey: "complaints.closeEmergencyUnavailable" });
+    }
+    if (ticket.status === "closed") return ticket;
+
+    let response: Response;
+    try {
+      response = await fetchWithTimeout(
+        `${this.baseUrl}/api/v1/citizen/cases/${encodeURIComponent(caseId)}/resolution-feedback`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision: "SATISFIED", citizen_id: me.user_id, comment: "Citizen marked the issue resolved." }),
+        },
+        LOOKUP_TIMEOUT_MS,
+        ctx.signal,
+      );
+    } catch {
+      throw new AppError({ status: 503, code: "SERVER_ERROR", messageKey: "complaints.closeError" });
+    }
+    if (!response.ok) {
+      throw new AppError({ status: response.status, code: "SERVER_ERROR", messageKey: "complaints.closeError" });
+    }
+    const result = z.object({ case: AgentOfficialCaseSchema }).parse(await response.json());
+    if (result.case.status.toUpperCase() !== "CLOSED") {
+      throw new AppError({ status: 502, code: "SERVER_ERROR", messageKey: "complaints.closeError" });
+    }
+    syncOfficialCaseToPortalStore(result.case);
+    clearClosedCaseRequests(caseId);
+    return this.getTicket(accessToken, trackingId, ctx);
   }
 
   listNotifications(

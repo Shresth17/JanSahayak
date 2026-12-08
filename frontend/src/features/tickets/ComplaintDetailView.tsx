@@ -2,15 +2,17 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, CheckCircle2, Clock, MessageSquare, Users } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { apiFetch } from "@/core/api/http";
+import { AppError } from "@/core/api/errors";
 import { TicketDetailSchema, type PortalConfig } from "@/core/api/schemas";
 import { formatEta } from "@/core/format/eta";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
 import { resolveLocalizedText } from "@/shared/i18n/registry";
 import { Badge } from "@/shared/ui/Badge";
+import { Alert } from "@/shared/ui/Alert";
 import { Button } from "@/shared/ui/Button";
 import { Card, CardContent, CardHeader } from "@/shared/ui/Card";
 import { formatPortalStatusLabel, getPortalStatusBadgeVariant } from "@/shared/ui/statusLabel";
@@ -24,6 +26,20 @@ export function ComplaintDetailView({
 }): React.ReactElement {
   const t = useTranslations();
   const locale = usePortalPreferences((s) => s.locale);
+  const queryClient = useQueryClient();
+  const [confirmClose, setConfirmClose] = React.useState(false);
+
+  const closeMutation = useMutation({
+    mutationFn: () => apiFetch(`/api/tickets/${encodeURIComponent(trackingId)}/close`, TicketDetailSchema, { method: "POST" }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["ticket", trackingId], updated);
+      setConfirmClose(false);
+      void queryClient.invalidateQueries({ queryKey: ["tickets"] });
+      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      void queryClient.invalidateQueries({ queryKey: ["citizen-notifications"] });
+      void queryClient.invalidateQueries({ queryKey: ["official-overview"] });
+    },
+  });
 
   const { data: ticket, isLoading, error } = useQuery({
     queryKey: ["ticket", trackingId],
@@ -186,6 +202,33 @@ export function ComplaintDetailView({
               <Users className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />
               <span>{t("chat.cards.corroborating", { count: ticket.corroboratingCitizens })}</span>
             </div>
+          ) : null}
+
+          {ticket.status !== "closed" ? (
+            <section className="space-y-3 rounded-xl border border-border-subtle bg-surface-muted/50 p-4" aria-labelledby="citizen-close-title">
+              <div>
+                <h2 id="citizen-close-title" className="font-bold text-ink">{t("complaints.closeTitle")}</h2>
+                <p className="mt-1 text-sm leading-6 text-ink-secondary">{t("complaints.closeHelp")}</p>
+              </div>
+              {(ticket.masterIncidentId ?? ticket.trackingId).startsWith("P0-") ? (
+                <p className="text-sm text-ink-secondary">{t("complaints.closeEmergencyUnavailable")}</p>
+              ) : confirmClose ? (
+                <div className="space-y-3">
+                  <p className="text-sm font-semibold text-ink">{t("complaints.closeConfirmation")}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button onClick={() => closeMutation.mutate()} disabled={closeMutation.isPending}>
+                      {closeMutation.isPending ? t("complaints.closing") : t("complaints.confirmClose")}
+                    </Button>
+                    <Button variant="outline" onClick={() => { setConfirmClose(false); closeMutation.reset(); }} disabled={closeMutation.isPending}>{t("app.cancel")}</Button>
+                  </div>
+                  {closeMutation.isError ? (
+                    <Alert tone="danger">{closeMutation.error instanceof AppError && closeMutation.error.messageKey === "complaints.closeEmergencyUnavailable" ? t("complaints.closeEmergencyUnavailable") : t("complaints.closeError")}</Alert>
+                  ) : null}
+                </div>
+              ) : (
+                <Button variant="outline" onClick={() => setConfirmClose(true)}>{t("complaints.closeAction")}</Button>
+              )}
+            </section>
           ) : null}
 
           {ticket.escalation && ticket.escalation.steps.length > 0 ? (

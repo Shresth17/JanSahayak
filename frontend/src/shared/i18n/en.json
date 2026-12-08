@@ -162,6 +162,11 @@
     "skipToChat": "Skip and go to chat"
   },
   "chat": {
+    "emergencyCall": "Call 112",
+    "emergencyCallLabel": "Call emergency services on 112",
+    "emergencyTitle": "Is someone in immediate danger?",
+    "emergencyAdvice": "For an emergency, move to a safe place if possible and call 112 now. You do not need to finish this complaint first.",
+    "emergencyNotCalled": "This app does not call or alert emergency services for you.",
     "gettingStartedHint": "Type below or tap the microphone to tell us what happened.",
     "chooseExample": "Choose an example to start, then edit it below:",
     "trackComplaints": "Check my complaints",
@@ -264,6 +269,14 @@
     }
   },
   "complaints": {
+    "closeTitle": "Has your problem been solved?",
+    "closeHelp": "If the issue is resolved, you can close this complaint. The official desk will see it as closed.",
+    "closeAction": "My problem is solved",
+    "closeConfirmation": "Close this complaint? If others reported the same issue, their linked case will also be closed.",
+    "confirmClose": "Yes, close complaint",
+    "closing": "Closing complaint…",
+    "closeError": "We couldn't close the complaint. Please try again.",
+    "closeEmergencyUnavailable": "Emergency incidents cannot be closed here. Please contact the responsible official desk.",
     "loadError": "We couldn't load your complaints. Please try again.",
     "emptyFilterTitle": "No complaints with this status",
     "emptyFilterBody": "Choose another status or show all your complaints.",
@@ -338,6 +351,13 @@
     "logoutEverywhere": "Log out everywhere"
   },
   "official": {
+    "viewReportSummaries": "View report summaries from {count} reporters",
+    "reportSummariesTitle": "Reports linked to this case",
+    "reportSummariesHelp": "{count} unique people reported this issue. Review each saved summary to check whether it belongs here.",
+    "reportSummariesError": "The report summaries could not be loaded.",
+    "reportSummariesEmpty": "No report summaries are available for this case.",
+    "reportSummariesHistoryNote": "Older merged reports may not have saved summaries. One person may also submit more than one report, so the number of summaries can differ from the reporter count.",
+    "reportKind": { "original": "Original report", "merged": "Merged report", "recurrence": "Reported again after closure" },
     "workspaceEyebrow": "Official workspace",
     "statusFilterLabel": "Filter by status",
     "workspaceTitle": "Grievance overview",

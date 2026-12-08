@@ -2,6 +2,19 @@
 
 Production LangGraph + FastAPI civic grievance agent implementing privacy-preserving multimodal intake, P0 emergency fast-path, strict Pydantic semantic triage with bounded self-correction, geo-semantic radar (`pgvector` + `PostGIS`), HITL interrupts, and deterministic dispatch.
 
+## Urgency scoring
+
+New case scores are kept within their selected urgency tier: P3 1–34.99, P2
+35–64.99, P1 65–84.99, and P0 85–95. A new emergency remains P0 and uses the
+emergency fast path. Unseen cases normally age by 1 point per day; cases marked
+as deteriorating can age by at most 3 points per day. The same daily cap applies
+when reading older cases. Aging stops when work starts, and accrued scores can
+still reach 100 over time. Existing stored base scores are not rewritten.
+
+The model's classification is an assessment, not a guarantee: the numerical
+guardrails keep scores consistent with the chosen tier but do not independently
+verify that the tier is correct.
+
 ## Setup & Configuration
 
 1. Fill in the required values in `.env`:

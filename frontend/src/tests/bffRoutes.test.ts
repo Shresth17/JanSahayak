@@ -5,11 +5,32 @@ import { GET as healthHandler } from "@/app/api/health/route";
 import { GET as getMeHandler, PATCH as patchMeHandler } from "@/app/api/me/route";
 import { ACCESS_COOKIE_NAME, REFRESH_COOKIE_NAME } from "@/core/session/cookies";
 import { getMockStore, resetMockStore } from "@/server/mock/db";
+import { createOfficialToken } from "@/server/officialAuth";
+import { OFFICIAL_COOKIE_NAME } from "@/core/session/cookies";
+import { GET as reportsHandler } from "@/app/api/official/cases/[caseId]/reports/route";
 
 describe("BFF route handlers, HttpOnly cookies, CSRF, and production guard", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     resetMockStore();
+  });
+
+  it("restricts case report summaries to signed-in officials in the case department", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("BACKEND_MODE", "mock");
+    getMockStore().tickets.set("JS-123", {
+      ownerUserId: "citizen-1",
+      detail: { trackingId: "JS-123", status: "routed", createdAt: "2026-01-01T00:00:00Z", primaryDepartment: { id: "water", label: "Water" }, secondaryDepartments: [], summary: "Water leak near school", timeline: [] },
+    });
+    const context = { params: Promise.resolve({ caseId: "JS-123" }) };
+    const req = (cookie?: string) => new NextRequest("http://localhost:3000/api/official/cases/JS-123/reports", { headers: cookie ? { cookie } : {} });
+    expect((await reportsHandler(req(), context)).status).toBe(401);
+    const wrongDesk = createOfficialToken({ operatorId: "off-1", department: "Electricity" });
+    expect((await reportsHandler(req(`${OFFICIAL_COOKIE_NAME}=${wrongDesk.token}`), context)).status).toBe(403);
+    const rightDesk = createOfficialToken({ operatorId: "off-2", department: "Water" });
+    const response = await reportsHandler(req(`${OFFICIAL_COOKIE_NAME}=${rightDesk.token}`), context);
+    expect(response.status).toBe(200);
+    expect((await response.json()).reports[0].summary).toBe("Water leak near school");
   });
 
   it("blocks /api/* with 503 DEMO_MODE_BLOCKED in production unless ALLOW_DEMO_IN_PROD=true", async () => {

@@ -28,7 +28,7 @@ import type {
 } from "@/core/api/schemas";
 import { isMessagePartKind, SendMessageMetaSchema } from "@/core/api/schemas";
 import { buildMockAudioDataUrl } from "./audioSynth";
-import { applyCitizenResolutionDecisionToStore, classifyResolutionDecision } from "@/server/officialSync";
+import { applyCitizenResolutionDecisionToStore, classifyResolutionDecision, clearClosedCaseRequests, syncOfficialCaseToPortalStore } from "@/server/officialSync";
 import { getSamplePortalConfig, type MockCartridgeId } from "./configs";
 import {
   getMockStore,
@@ -1257,6 +1257,23 @@ export class InMemoryBackendClient implements BackendClient {
       });
     }
     return entry.detail;
+  }
+
+  async closeTicket(accessToken: string, trackingId: string): Promise<TicketDetail> {
+    const ticket = await this.getTicket(accessToken, trackingId);
+    const caseId = ticket.masterIncidentId ?? ticket.trackingId;
+    if (caseId.startsWith("P0-")) {
+      throw new AppError({ status: 409, code: "CONFLICT", messageKey: "complaints.closeEmergencyUnavailable" });
+    }
+    if (ticket.status === "closed") return ticket;
+    syncOfficialCaseToPortalStore({
+      case_id: caseId,
+      status: "CLOSED",
+      updated_at: new Date().toISOString(),
+      metadata: { citizen_verification: { status: "SATISFIED" } },
+    });
+    clearClosedCaseRequests(caseId);
+    return this.getTicket(accessToken, trackingId);
   }
 
   async getInspectorSnapshot(revealPhone: boolean): Promise<InspectorSnapshot> {

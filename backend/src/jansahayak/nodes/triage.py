@@ -43,6 +43,9 @@ def make_semantic_triage_node(adapters: AdapterBundle):
                         "department": parsed.department,
                         "service": parsed.service,
                         "confidence": parsed.confidence,
+                        "urgency": parsed.urgency,
+                        "urgency_score": parsed.urgency_score,
+                        "daily_urgency_increment": parsed.daily_urgency_increment,
                     }
                 ],
             }

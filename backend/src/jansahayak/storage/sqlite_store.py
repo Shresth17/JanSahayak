@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from jansahayak.media import haversine_meters
+from jansahayak.privacy import mask_pii
 from jansahayak.schemas.triage import GeoMatchResult
+from jansahayak.urgency import normalize_initial_urgency_score
 from jansahayak.storage.base import (
     URGENCY_BASE_PRIORITY,
     URGENCY_DEFAULT_SCORE,
@@ -105,6 +107,16 @@ class SQLiteCaseRepository:
                     report_count INTEGER NOT NULL DEFAULT 1,
                     PRIMARY KEY (case_id, citizen_hash)
                 );
+
+                CREATE TABLE IF NOT EXISTS case_reports (
+                    case_id TEXT NOT NULL REFERENCES master_cases(case_id) ON DELETE CASCADE,
+                    report_id TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (case_id, report_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_case_reports_case ON case_reports(case_id, created_at);
 
                 CREATE TABLE IF NOT EXISTS p0_incidents (
                     p0_master_id TEXT PRIMARY KEY,
@@ -366,6 +378,28 @@ class SQLiteCaseRepository:
         )
         return True
 
+    def _record_case_report(self, case_id: str, report_id: str | None, summary: str | None, kind: str, now_iso: str) -> None:
+        if not summary or not summary.strip():
+            return
+        masked, _ = mask_pii(summary.strip())
+        self._conn.execute(
+            "INSERT OR IGNORE INTO case_reports (case_id, report_id, summary, kind, created_at) VALUES (?, ?, ?, ?, ?)",
+            (case_id, report_id or uuid.uuid4().hex, masked, kind, now_iso),
+        )
+
+    def list_case_reports(self, case_id: str) -> list[dict[str, Any]] | None:
+        with self._lock:
+            case = self._conn.execute("SELECT issue_summary, created_at FROM master_cases WHERE case_id = ?", (case_id,)).fetchone()
+            if not case:
+                return None
+            rows = self._conn.execute(
+                "SELECT summary, kind, created_at FROM case_reports WHERE case_id = ? ORDER BY created_at, report_id", (case_id,)
+            ).fetchall()
+        reports = [dict(row) for row in rows]
+        if not any(row["kind"] == "original" for row in reports):
+            reports.insert(0, {"summary": mask_pii(str(case["issue_summary"]))[0], "kind": "original", "created_at": case["created_at"]})
+        return reports
+
     def fold_to_master_case(
         self,
         case_id: str,
@@ -377,11 +411,14 @@ class SQLiteCaseRepository:
         p2_threshold: int = 2,
         p1_threshold: int = 3,
         p0_threshold: int = 5,
+        report_id: str | None = None,
+        report_summary: str | None = None,
     ) -> FoldResult:
         now = _utcnow()
         now_iso = _iso(now) or ""
         with self._lock, self._conn:
             is_new_citizen = self._upsert_case_citizen(case_id, citizen_hash, now_iso)
+            self._record_case_report(case_id, report_id, report_summary, "merged", now_iso)
             row = self._conn.execute(
                 """
                 SELECT unique_reporter_count, base_priority, priority_score, urgency, urgency_score,
@@ -476,11 +513,14 @@ class SQLiteCaseRepository:
         p2_threshold: int = 2,
         p1_threshold: int = 3,
         p0_threshold: int = 5,
+        report_id: str | None = None,
+        report_summary: str | None = None,
     ) -> FoldResult:
         now = _utcnow()
         now_iso = _iso(now) or ""
         with self._lock, self._conn:
             is_new_citizen = self._upsert_case_citizen(case_id, citizen_hash, now_iso)
+            self._record_case_report(case_id, report_id, report_summary, "recurrence", now_iso)
             row = self._conn.execute(
                 """
                 SELECT unique_reporter_count, base_priority, priority_score, urgency, urgency_score,
@@ -586,10 +626,13 @@ class SQLiteCaseRepository:
         daily_urgency_increment: float = 0.0,
         escalation_reason: str | None = None,
         metadata: dict[str, Any] | None = None,
+        report_id: str | None = None,
     ) -> tuple[str, int, float, float]:
         now_iso = _iso(_utcnow()) or ""
         case_id = f"JS-{uuid.uuid4().hex[:10].upper()}"
-        score = min(100.0, max(1.0, round(float(urgency_score if urgency_score is not None else URGENCY_DEFAULT_SCORE.get(urgency, 45.0)), 2)))
+        score = normalize_initial_urgency_score(
+            urgency, float(urgency_score if urgency_score is not None else URGENCY_DEFAULT_SCORE.get(urgency, 45.0))
+        )
         eff_urgency = max_urgency(urgency, score_to_urgency_tier(score))
         base_prio = URGENCY_BASE_PRIORITY.get(eff_urgency, 2.0)
         inc = resolve_daily_increment(daily_urgency_escalation, daily_urgency_increment)
@@ -633,6 +676,7 @@ class SQLiteCaseRepository:
                 ),
             )
             self._upsert_case_citizen(case_id, citizen_hash, now_iso)
+            self._record_case_report(case_id, report_id, issue_summary, "original", now_iso)
         return case_id, 1, base_prio, score
 
     def update_case_status(

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
+import { CaseReportsButton } from "./CaseReportsButton";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -24,7 +25,6 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
-  Users,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { z } from "zod";
@@ -1059,12 +1059,7 @@ export function OfficialPortalView({
                                 </span>
                               ) : null}
                               {item.unique_reporter_count ? (
-                                <span className="inline-flex items-center gap-1">
-                                  <Users className="h-3.5 w-3.5" aria-hidden="true" />
-                                  <span>
-                                    {t("official.reportersLabel")}: {item.unique_reporter_count}
-                                  </span>
-                                </span>
+                                <CaseReportsButton caseId={item.case_id} count={item.unique_reporter_count} />
                               ) : null}
                             </div>
                           </CardContent>

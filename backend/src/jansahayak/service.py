@@ -42,6 +42,7 @@ from jansahayak.schemas.payload import (
 from jansahayak.schemas.triage import TriageOutput
 from jansahayak.storage.base import CaseRepository
 from jansahayak.storage.factory import build_repository
+from jansahayak.urgency import MAX_DAILY_URGENCY_INCREMENT
 
 
 def build_persistent_checkpointer(settings: Settings) -> Any:
@@ -180,6 +181,7 @@ class JanSahayakService:
             "conversation_history": values.get("conversation_history") or [],
             "intake_evaluation": values.get("intake_evaluation"),
             "is_p0_emergency": bool(values.get("is_p0_emergency")),
+            "emergency_warning": float(values.get("hazard_score") or 0.0) >= self.settings.hazard_p0_threshold,
             "escalation_level": int(values.get("escalation_level") or 0),
             "unique_reporter_count": int(values.get("unique_reporter_count") or 0),
             "priority_score": float(values.get("priority_score") or 0.0),
@@ -218,7 +220,7 @@ class JanSahayakService:
             urgency=urgency,
             urgency_score=urgency_score,
             daily_urgency_escalation=hazard_score >= 0.45,
-            daily_urgency_increment=5.0 if hazard_score >= 0.45 else 0.0,
+            daily_urgency_increment=MAX_DAILY_URGENCY_INCREMENT if hazard_score >= 0.45 else 0.0,
             escalation_reason="Secondary issue routed automatically from verified multi-issue citizen intake.",
             sla_hours=pol.default_sla_hours,
             confidence=0.9,

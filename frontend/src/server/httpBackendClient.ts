@@ -289,4 +289,11 @@ export class HttpBackendClient implements BackendClient {
       headers: this.buildHeaders(ctx, accessToken),
     });
   }
+
+  async closeTicket(accessToken: string, trackingId: string, ctx: BackendRequestContext): Promise<TicketDetail> {
+    return this.requestJson(`/tickets/${encodeURIComponent(trackingId)}/close`, TicketDetailSchema, {
+      method: "POST",
+      headers: this.buildHeaders(ctx, accessToken),
+    });
+  }
 }

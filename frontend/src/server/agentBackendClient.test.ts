@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isMessagePartKind, type SseEvent } from "@/core/api/schemas";
 import { AppError } from "@/core/api/errors";
 import { AgentBackendClient } from "./agentBackendClient";
-import { resetMockStore } from "./mock/db";
+import { getMockStore, resetMockStore } from "./mock/db";
 
 const BASE_URL = "https://agent.example.test";
 const ctx = { clientIp: "127.0.0.1", locale: "en" };
@@ -24,6 +24,59 @@ describe("AgentBackendClient", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("adds 112 advice for an audio transcript even while the agent asks for location", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+      thread_id: "THR-EMERGENCY", status: "INTERRUPTED_ACTIVE_CLARIFICATION",
+      conversation_history: [{ role: "citizen", text: "यहाँ लोग मारपीट कर रहे हैं" }],
+      pending_interrupt: { interrupt_type: "ACTIVE_CLARIFICATION", prompt: "Where?", missing_slots: ["location"] },
+    })));
+    const client = new AgentBackendClient(BASE_URL);
+    const login = await client.login({ phone_e164: "+919876543210", access_code: "3210", consent_version: "1.0" }, ctx);
+    const token = login.tokens.access_token;
+    const { conversation } = await client.createConversation(token, "Test", ctx);
+    const data = new FormData();
+    data.set("audio", new File([new Uint8Array([4, 5, 6])], "voice.webm", { type: "audio/webm" }));
+    data.set("meta", JSON.stringify({ client_msg_id: "emergency-audio", channel: "web_portal", locale: "hi", app_version: "1.0" }));
+    await client.sendMessage(token, conversation.id, data, ctx);
+    await client.flushPendingRuns(conversation.id);
+    const history = await client.listMessages(token, conversation.id, undefined, ctx);
+    expect(history.items.some((message) => message.parts.some((part) => isMessagePartKind(part, "text") && part.safety_notice === "emergency_112"))).toBe(true);
+    expect(history.items.some((message) => message.parts.some((part) => part.kind === "clarifier"))).toBe(true);
+  });
+
+  it("closes an owned shared case on the backend and syncs both citizens", async () => {
+    const client = new AgentBackendClient(BASE_URL);
+    const first = await client.login({ phone_e164: "+919876543210", access_code: "3210", consent_version: "1.0" }, ctx);
+    const second = await client.login({ phone_e164: "+919876543211", access_code: "3211", consent_version: "1.0" }, ctx);
+    const outsider = await client.login({ phone_e164: "+919876543212", access_code: "3212", consent_version: "1.0" }, ctx);
+    const firstId = (await client.getMe(first.tokens.access_token, ctx)).user_id;
+    const secondId = (await client.getMe(second.tokens.access_token, ctx)).user_id;
+    const detail = {
+      trackingId: "JS-SHARED", masterIncidentId: "JS-SHARED", status: "routed", createdAt: "2026-01-01T00:00:00Z",
+      primaryDepartment: { id: "water", label: "Water" }, secondaryDepartments: [], timeline: [],
+    };
+    const store = getMockStore();
+    store.tickets.set("JS-SHARED", { ownerUserId: firstId, detail: { ...detail } });
+    store.tickets.set(`${secondId}:JS-SHARED`, { ownerUserId: secondId, detail: { ...detail } });
+    let status = "OPEN";
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input.toString();
+      if (url.endsWith("/resolution-feedback")) {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ decision: "SATISFIED", citizen_id: secondId });
+        status = "CLOSED";
+        return jsonResponse({ case: { case_id: "JS-SHARED", status, metadata: { citizen_verification: { status: "SATISFIED" } } } });
+      }
+      return jsonResponse({ case_id: "JS-SHARED", status, metadata: { citizen_verification: { status: status === "CLOSED" ? "SATISFIED" : "PENDING" } } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(client.closeTicket(outsider.tokens.access_token, "JS-SHARED", ctx)).rejects.toMatchObject({ status: 404 });
+    expect(fetchMock).not.toHaveBeenCalled();
+    const closed = await client.closeTicket(second.tokens.access_token, "JS-SHARED", ctx);
+    expect(closed.status).toBe("closed");
+    expect(store.tickets.get("JS-SHARED")?.detail.status).toBe("closed");
+    expect(store.tickets.get(`${secondId}:JS-SHARED`)?.detail.status).toBe("closed");
   });
 
   it("maps multimodal upload to /upload, renders clarifier, resumes /clarify, and syncs live ticket", async () => {

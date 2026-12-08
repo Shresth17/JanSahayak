@@ -339,6 +339,41 @@ export function syncOfficialCaseToPortalStore(remote: AgentOfficialCase): void {
   }
 }
 
+/** Resolve obsolete requests for the closed case without changing other cases in a conversation. */
+export function clearClosedCaseRequests(caseId: string): void {
+  const store = getMockStore();
+  for (const [conversationId, messages] of store.messages) {
+    const resolved = new Set<string>();
+    for (const message of messages) {
+      let changed = false;
+      for (const part of message.parts) {
+        if (isMessagePartKind(part, "clarifier") && !part.answered &&
+          (part.caseId === caseId || part.interruptId.startsWith(`followup_${caseId}_`) || part.interruptId.startsWith(`res_feedback_${caseId}_`))) {
+          part.answered = true;
+          resolved.add(part.interruptId);
+          const interrupt = store.interrupts.get(part.interruptId);
+          if (interrupt) {
+            interrupt.resolved = true;
+            interrupt.resolvedAt = new Date().toISOString();
+          }
+          changed = true;
+        }
+      }
+      if (changed) emitStoreSseEvent(conversationId, { type: "message", id: `evt_${crypto.randomUUID().slice(0, 8)}`, message });
+    }
+    const conversation = store.conversations.get(conversationId);
+    if (conversation?.summary.pending_interrupt_id && resolved.has(conversation.summary.pending_interrupt_id)) {
+      conversation.summary.pending_interrupt_id = undefined;
+      conversation.summary.updated_at = new Date().toISOString();
+    }
+  }
+  for (const notifications of store.notifications.values()) {
+    for (const notification of notifications) {
+      if (notification.tracking_id === caseId) notification.read = true;
+    }
+  }
+}
+
 /**
  * Unlocks/re-opens every citizen conversation linked to `caseId` by injecting an
  * unanswered agent clarifier demanding the requested details/documents and creating

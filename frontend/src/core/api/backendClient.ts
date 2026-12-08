@@ -102,6 +102,11 @@ export interface BackendClient {
     trackingId: string,
     ctx: BackendRequestContext,
   ): Promise<TicketDetail>;
+  closeTicket(
+    accessToken: string,
+    trackingId: string,
+    ctx: BackendRequestContext,
+  ): Promise<TicketDetail>;
 
   listNotifications?(
     accessToken: string,

@@ -45,6 +45,16 @@ CREATE TABLE IF NOT EXISTS case_citizens (
     PRIMARY KEY (case_id, citizen_hash)
 );
 
+CREATE TABLE IF NOT EXISTS case_reports (
+    case_id TEXT NOT NULL REFERENCES master_cases(case_id) ON DELETE CASCADE,
+    report_id TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (case_id, report_id)
+);
+CREATE INDEX IF NOT EXISTS idx_case_reports_case ON case_reports(case_id, created_at);
+
 CREATE TABLE IF NOT EXISTS p0_incidents (
     p0_master_id TEXT PRIMARY KEY,
     hazard_category TEXT NOT NULL,

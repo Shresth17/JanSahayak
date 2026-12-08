@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, FileText, PanelLeft, Plus, WifiOff } from "lucide-react";
+import { AlertTriangle, CheckCircle2, FileText, PanelLeft, PhoneCall, Plus, WifiOff } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { z } from "zod";
 import { APP_VERSION } from "@/core/config/app.config";
@@ -18,6 +18,7 @@ import {
   type SendMessageMeta,
 } from "@/core/api/schemas";
 import { memoryOutboxStore } from "@/core/chat/outbox";
+import { hasEmergencyHint } from "@/core/chat/emergency";
 import { findLatestUnansweredClarifier } from "@/core/chat/reducers";
 import type { LocalChatMessage } from "@/core/chat/types";
 import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
@@ -73,6 +74,7 @@ export function ChatShell({
   const [stagedAudio, setStagedAudio] = React.useState<StagedAudioClip | null>(null);
   const [deviceGeo, setDeviceGeo] = React.useState<GeoPoint | undefined>(undefined);
   const [attachmentErrorKey, setAttachmentErrorKey] = React.useState<string | null>(null);
+  const [emergencyWhileSending, setEmergencyWhileSending] = React.useState(false);
 
   const { isOnline, processOutboxEntry, cancelUpload } = useChatOutbox(setAttachmentErrorKey);
   const {
@@ -97,6 +99,12 @@ export function ChatShell({
   const setDraft = useChatStore((s) => s.setDraft);
   const messages = useChatStore((s) =>
     activeConversationId ? (s.messagesByConv[activeConversationId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES,
+  );
+  const showEmergencyAdvice = emergencyWhileSending || hasEmergencyHint(draftText) || messages.some((message) =>
+    message.parts.some((part) =>
+      (message.role === "citizen" && isMessagePartKind(part, "text") && hasEmergencyHint(part.text)) ||
+      (message.role === "agent" && isMessagePartKind(part, "text") && part.safety_notice === "emergency_112"),
+    ),
   );
   const addOptimistic = useChatStore((s) => s.addOptimistic);
   const markClarifierAnswered = useChatStore((s) => s.markClarifierAnswered);
@@ -208,6 +216,7 @@ export function ChatShell({
   }) => {
     if (completedOutcome.isCompleted) return;
     const textToSend = (options?.overrideText ?? draftText).trim();
+    if (hasEmergencyHint(textToSend)) setEmergencyWhileSending(true);
     const isQuickReply = Boolean(options?.interruptOverride);
     const attachmentsToSend = isQuickReply ? [] : stagedAttachments;
     const audioToSend = isQuickReply ? null : stagedAudio;
@@ -384,6 +393,10 @@ export function ChatShell({
             </h1>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <a href="tel:112" className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-danger/40 bg-danger-soft px-3 text-sm font-bold text-danger hover:opacity-90" aria-label={t("chat.emergencyCallLabel")}>
+              <PhoneCall className="h-4 w-4" aria-hidden="true" />
+              <span>{t("chat.emergencyCall")}</span>
+            </a>
             <LatestReplyButton messages={messages} browserTts={config.features.browserTts} />
             {!isOnline ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2.5 py-1 text-xs font-semibold text-warning">
@@ -393,6 +406,20 @@ export function ChatShell({
             ) : null}
           </div>
         </div>
+
+        {showEmergencyAdvice ? (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 border-b border-danger/30 bg-danger-soft px-4 py-3 text-danger sm:px-6">
+            <div className="flex min-w-0 items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+              <div>
+                <p className="text-sm font-bold">{t("chat.emergencyTitle")}</p>
+                <p className="mt-1 text-sm leading-5">{t("chat.emergencyAdvice")}</p>
+                <p className="mt-1 text-xs">{t("chat.emergencyNotCalled")}</p>
+              </div>
+            </div>
+            <a href="tel:112" className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border-2 border-danger bg-surface px-4 text-sm font-bold text-danger hover:bg-danger-soft"><PhoneCall className="h-4 w-4" aria-hidden="true" />{t("chat.emergencyCall")}</a>
+          </div>
+        ) : null}
 
         {!isOnline ? (
           <Alert tone="warning" className="mx-3 mt-2 text-xs">

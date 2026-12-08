@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 from jansahayak.schemas.payload import GeoLocation
+from jansahayak.urgency import MAX_DAILY_URGENCY_INCREMENT, normalize_initial_urgency_score
 
 
 UrgencyLevel = Literal["P0", "P1", "P2", "P3"]
@@ -64,9 +65,9 @@ class TriageOutput(BaseModel):
     service: str = Field(..., min_length=2, max_length=120)
     department: str = Field(..., min_length=2, max_length=120)
     urgency: UrgencyLevel
-    urgency_score: float = Field(..., ge=1.0, le=100.0)
+    urgency_score: float = Field(..., ge=1.0, le=100.0, allow_inf_nan=False)
     daily_urgency_escalation: bool = False
-    daily_urgency_increment: float = Field(default=0.0, ge=0.0, le=25.0)
+    daily_urgency_increment: float = Field(default=0.0, ge=0.0, le=25.0, allow_inf_nan=False)
     escalation_reason: str | None = Field(default=None, max_length=300)
     sla_hours: int = Field(..., ge=1, le=720)
     confidence: float = Field(..., ge=0.0, le=1.0)
@@ -89,6 +90,8 @@ class TriageOutput(BaseModel):
             raise ValueError("daily_urgency_increment must be 0 when daily_urgency_escalation is false")
         if self.daily_urgency_escalation and self.daily_urgency_increment <= 0.0:
             raise ValueError("daily_urgency_increment must be > 0 when daily_urgency_escalation is true")
+        self.urgency_score = normalize_initial_urgency_score(self.urgency, self.urgency_score)
+        self.daily_urgency_increment = min(self.daily_urgency_increment, MAX_DAILY_URGENCY_INCREMENT)
         return self
 
 

@@ -6,6 +6,7 @@ from typing import Any
 
 from jansahayak.rules.ontology import get_hazard_desk_mapping, get_service_policy
 from jansahayak.schemas.triage import RoutingDecision, UrgencyLevel
+from jansahayak.urgency import MAX_DAILY_URGENCY_INCREMENT, normalize_initial_urgency_score
 from jansahayak.storage.base import (
     DEFAULT_STARVATION_DAILY_INCREMENT,
     URGENCY_DEFAULT_SCORE,
@@ -25,7 +26,7 @@ def evaluate_routing_rules(state: dict[str, Any]) -> RoutingDecision:
         mapping = get_hazard_desk_mapping(hazard_cat)
         master_case_id = state.get("p0_master_id") or state.get("master_case_id") or "P0-UNASSIGNED"
         hazard_score = float(state.get("hazard_score") or 0.90)
-        p0_score = min(100.0, max(90.0, round(hazard_score * 100.0, 2)))
+        p0_score = normalize_initial_urgency_score("P0", max(90.0, hazard_score * 100.0))
         policy_tags.extend(["P0_EMERGENCY", "SLA_CAPPED_2H", "AUDIT_PRIORITY_1"])
         return RoutingDecision(
             queue_name=state.get("p0_desk_queue") or mapping.desk_queue,
@@ -34,7 +35,7 @@ def evaluate_routing_rules(state: dict[str, Any]) -> RoutingDecision:
             urgency="P0",
             urgency_score=p0_score,
             daily_urgency_escalation=True,
-            daily_urgency_increment=5.0,
+            daily_urgency_increment=MAX_DAILY_URGENCY_INCREMENT,
             escalation_reason="P0 life-safety hazard escalates if left unaddressed.",
             sla_hours=mapping.sla_hours,
             is_p0_emergency=True,

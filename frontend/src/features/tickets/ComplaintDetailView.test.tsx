@@ -1,6 +1,6 @@
 import * as React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { NextIntlClientProvider, type AbstractIntlMessages } from "next-intl";
@@ -87,5 +87,25 @@ describe("ComplaintDetailView", () => {
     expect(
       screen.getByText(/Step 2 of 3: Senior Nodal Officer — due in about 2 days/i),
     ).toBeInTheDocument();
+  });
+
+  it("asks for confirmation before closing and then shows the closed status", async () => {
+    let submitted = 0;
+    server.use(http.post("/api/tickets/JS-777/close", () => {
+      submitted += 1;
+      return HttpResponse.json({
+        trackingId: "JS-777", masterIncidentId: "INC-2026-99", status: "closed",
+        createdAt: "2026-12-06T09:00:00.000Z", primaryDepartment: { id: "d1", label: "Public Works" },
+        secondaryDepartments: [], timeline: [], verificationState: "satisfied",
+      });
+    }));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(<QueryClientProvider client={qc}><NextIntlClientProvider locale="en" messages={enCatalog as AbstractIntlMessages}><ComplaintDetailView trackingId="JS-777" config={baseConfig} /></NextIntlClientProvider></QueryClientProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "My problem is solved" }));
+    expect(submitted).toBe(0);
+    expect(screen.getByText(/their linked case will also be closed/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Yes, close complaint" }));
+    await waitFor(() => expect(submitted).toBe(1));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "My problem is solved" })).not.toBeInTheDocument());
   });
 });

@@ -403,6 +403,13 @@ def create_app(service: JanSahayakService | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"Case {case_id} not found")
         return case
 
+    @app.get("/api/v1/official/cases/{case_id}/reports")
+    def get_case_reports(case_id: str) -> dict:
+        reports = svc.repo.list_case_reports(case_id)
+        if reports is None:
+            raise HTTPException(status_code=404, detail="Case not found")
+        return {"reports": reports}
+
     @app.post("/api/v1/official/cases/{case_id}/status")
     def update_case_status(
         case_id: str,

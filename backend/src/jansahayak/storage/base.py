@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from jansahayak.schemas.triage import GeoMatchResult
+from jansahayak.urgency import DEFAULT_DAILY_URGENCY_INCREMENT, MAX_DAILY_URGENCY_INCREMENT
 
 URGENCY_RANK: dict[str, int] = {
     "P0": 4,
@@ -47,7 +48,7 @@ URGENCY_SLA_CAP: dict[str, int] = {
 
 # Small daily increment applied when no explicit deterioration escalation is set so older complaints
 # never starve permanently beneath newly filed higher-priority issues.
-DEFAULT_STARVATION_DAILY_INCREMENT: float = 1.0
+DEFAULT_STARVATION_DAILY_INCREMENT: float = DEFAULT_DAILY_URGENCY_INCREMENT
 
 
 def resolve_daily_increment(
@@ -56,9 +57,11 @@ def resolve_daily_increment(
     default_increment: float = DEFAULT_STARVATION_DAILY_INCREMENT,
 ) -> float:
     """Return explicit deterioration increment or the baseline anti-starvation daily increment."""
-    if daily_escalation and float(daily_increment) > 0.0:
-        return round(float(daily_increment), 2)
-    return round(float(default_increment), 2)
+    if daily_escalation and math.isfinite(float(daily_increment)) and float(daily_increment) > 0.0:
+        return round(min(float(daily_increment), MAX_DAILY_URGENCY_INCREMENT), 2)
+    if not math.isfinite(float(default_increment)):
+        return DEFAULT_STARVATION_DAILY_INCREMENT
+    return round(min(MAX_DAILY_URGENCY_INCREMENT, max(0.0, float(default_increment))), 2)
 
 
 @dataclass(frozen=True)
@@ -493,6 +496,8 @@ class CaseRepository(Protocol):
         p2_threshold: int = 2,
         p1_threshold: int = 3,
         p0_threshold: int = 5,
+        report_id: str | None = None,
+        report_summary: str | None = None,
     ) -> FoldResult: ...
 
     def reopen_fake_closure(
@@ -507,6 +512,8 @@ class CaseRepository(Protocol):
         p2_threshold: int = 2,
         p1_threshold: int = 3,
         p0_threshold: int = 5,
+        report_id: str | None = None,
+        report_summary: str | None = None,
     ) -> FoldResult: ...
 
     def create_master_case(
@@ -526,7 +533,10 @@ class CaseRepository(Protocol):
         daily_urgency_increment: float = 0.0,
         escalation_reason: str | None = None,
         metadata: dict[str, Any] | None = None,
+        report_id: str | None = None,
     ) -> tuple[str, int, float, float]: ...
+
+    def list_case_reports(self, case_id: str) -> list[dict[str, Any]] | None: ...
 
     def update_case_status(
         self,

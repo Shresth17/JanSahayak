@@ -10,6 +10,26 @@ from jansahayak.api.app import create_app
 from conftest import make_jpeg_b64
 
 
+def test_citizen_can_close_active_case_and_official_sees_it(build_test_service) -> None:
+    svc = build_test_service()
+    client = TestClient(create_app(svc))
+    case_id, _, _, _ = svc.repo.create_master_case(
+        citizen_hash="test-citizen", department="Public Works & Roads", service="pothole_repair",
+        issue_summary="Pothole on the road", urgency="P2", sla_hours=72, ward_or_gp="Ward 1",
+        lat=None, lon=None, embedding=[0.0] * 384,
+    )
+    response = client.post(
+        f"/api/v1/citizen/cases/{case_id}/resolution-feedback",
+        json={"decision": "SATISFIED", "citizen_id": "test-citizen", "comment": "Citizen marked the issue resolved."},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "CLOSED"
+    assert response.json()["verification"]["status"] == "SATISFIED"
+    official = client.get(f"/api/v1/official/cases/{case_id}")
+    assert official.status_code == 200
+    assert official.json()["status"] == "CLOSED"
+
+
 def test_portal_endpoints_and_multipart_upload(build_test_service) -> None:
     svc = build_test_service()
     client = TestClient(create_app(svc))

@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import { z } from "zod";
 import { AppError } from "@/core/api/errors";
 import { evaluateDemoGuard } from "@/core/config/env";
+import { scrubStringPii } from "@/core/privacy/scrubber";
+import type { OfficialSession } from "./officialAuth";
 import { emitStoreSseEvent, getMockStore } from "./mock/db";
 import {
   AgentCaseFollowupSchema,
@@ -230,6 +232,35 @@ export async function getOfficialOverview(params: {
     dm_audit_feed: auditRes.dm_audit_feed ?? [],
     audit_ledger: auditRes.audit_ledger ?? [],
   };
+}
+
+export async function getOfficialCaseReports(caseId: string, session: OfficialSession) {
+  const { mode, apiBaseUrl } = requireAgentBaseUrl();
+  if (mode === "mock") {
+    const records = Array.from(getMockStore().tickets.values()).filter(
+      (record) => record.detail.trackingId === caseId || record.detail.masterIncidentId === caseId,
+    );
+    const first = records[0];
+    if (!first) throw new AppError({ status: 404, code: "NOT_FOUND", messageKey: "errors.notFound" });
+    if (session.role === "DEPARTMENT_OFFICER" && first.detail.primaryDepartment.label.toLowerCase() !== session.department.toLowerCase()) {
+      throw new AppError({ status: 403, code: "FORBIDDEN", messageKey: "errors.forbidden" });
+    }
+    return { reports: records.filter((r) => r.detail.summary).map((r, index) => ({
+      summary: scrubStringPii(r.detail.summary!), kind: index === 0 ? "original" : "merged", created_at: r.detail.createdAt,
+    })) };
+  }
+  const remote = AgentOfficialCaseSchema.parse(await fetchBackendJson<unknown>(
+    `${apiBaseUrl}/api/v1/official/cases/${encodeURIComponent(caseId)}`,
+  ));
+  if (session.role === "DEPARTMENT_OFFICER" &&
+    (remote.department ?? "").trim().toLowerCase() !== session.department.trim().toLowerCase()) {
+    throw new AppError({ status: 403, code: "FORBIDDEN", messageKey: "errors.forbidden" });
+  }
+  return z.object({ reports: z.array(z.object({
+    summary: z.string(), kind: z.enum(["original", "merged", "recurrence"]), created_at: z.string(),
+  })) }).parse(await fetchBackendJson<unknown>(
+    `${apiBaseUrl}/api/v1/official/cases/${encodeURIComponent(caseId)}/reports`,
+  ));
 }
 
 function updateMockCaseStatus(

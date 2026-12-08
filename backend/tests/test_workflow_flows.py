@@ -61,6 +61,7 @@ def test_p0_emergency_fast_path_and_dedup(build_test_service) -> None:
     )
     assert res1["status"] == "TICKETED"
     assert res1["is_p0_emergency"] is True
+    assert res1["emergency_warning"] is True
     assert res1["case_action"] == "P0_FAST_PATH"
     assert res1["routing_decision"]["queue_name"] == "P0_ELECTRICITY_CONTROL_ROOM"
     assert res1["dispatch_result"]["emergency_112_warning"] is True
@@ -92,6 +93,16 @@ def test_p0_emergency_fast_path_and_dedup(build_test_service) -> None:
     assert res2["is_p0_emergency"] is True
     assert res2["master_case_id"] == p0_id
     assert res2["unique_reporter_count"] == 2
+
+
+def test_emergency_warning_does_not_depend_on_gps(build_test_service) -> None:
+    svc = build_test_service()
+    result = svc.submit_grievance(IntakeRequest(payload=RawPayload(
+        citizen_id="citizen-no-gps", text="Live wire sparking on the road",
+    )))
+    assert result["emergency_warning"] is True
+    assert result["is_p0_emergency"] is False
+    assert result["status"].startswith("INTERRUPTED")
 
 
 def test_active_clarification_interrupt_and_persistent_restart_resume(build_test_service, tmp_path) -> None:
@@ -495,6 +506,9 @@ def test_corroboration_escalates_urgency_and_ranks_official_cases(build_test_ser
     assert ranked_2[0]["urgency"] == "P0"
     assert ranked_2[0]["urgency_rank"] == 4
     assert ranked_2[0]["unique_reporter_count"] == 5
+    reports = svc.repo.list_case_reports(case_a)
+    assert len(reports) == 7  # Original, two repeat reports, and four other citizens.
+    assert sum(report["kind"] == "merged" for report in reports) == 6
     assert 0.0 < ranked_2[0]["urgency_score"] <= 100.0
     assert ranked_2[0]["urgency_score"] > ranked_2[1]["urgency_score"]
 
@@ -561,7 +575,7 @@ def test_daily_urgency_escalation_and_freeze_on_work_started(build_test_service)
     assert air_res["routing_decision"]["daily_urgency_increment"] == 1.0
     assert "ANTI_STARVATION_AGING" in air_res["routing_decision"]["policy_tags"]
 
-    # Case 2: Pothole / school hazard -> lower initial score (45/100) + 10/day escalation
+    # Case 2: The model proposes 10/day, but the backend limits it to 3/day.
     school_res = svc.submit_grievance(
         IntakeRequest(
             payload=RawPayload(
@@ -575,21 +589,21 @@ def test_daily_urgency_escalation_and_freeze_on_work_started(build_test_service)
     school_case = school_res["master_case_id"]
     assert school_res["routing_decision"]["urgency_score"] == 45.0
     assert school_res["routing_decision"]["daily_urgency_escalation"] is True
-    assert school_res["routing_decision"]["daily_urgency_increment"] == 10.0
+    assert school_res["routing_decision"]["daily_urgency_increment"] == 3.0
 
     # Day 0: Air pollution (58) ranks #1 above pothole (45)
     now = datetime.now(timezone.utc)
     day0 = svc.repo.list_cases(as_of=now)
     assert [c["case_id"] for c in day0] == [air_case, school_case]
 
-    # Day 2 unseen: Pothole gains 2 * 10 = +20 -> 65.0 (P1) and overtakes air pollution (58 + 2 * 1 = 60.0 P2)!
+    # Day 2 unseen: the school case gains 6 points and air pollution gains 2.
     day2 = svc.repo.list_cases(as_of=now + timedelta(days=2, minutes=1))
-    assert [c["case_id"] for c in day2] == [school_case, air_case]
-    assert day2[0]["urgency_score"] == 65.0
-    assert day2[0]["urgency"] == "P1"
-    assert day2[0]["days_unseen"] == 2
-    assert day2[1]["urgency_score"] == 60.0
-    assert day2[1]["daily_urgency_added"] == 2.0
+    assert [c["case_id"] for c in day2] == [air_case, school_case]
+    assert day2[0]["urgency_score"] == 60.0
+    assert day2[0]["daily_urgency_added"] == 2.0
+    assert day2[1]["urgency_score"] == 51.0
+    assert day2[1]["urgency"] == "P2"
+    assert day2[1]["days_unseen"] == 2
 
     # Anti-starvation: after 15 days unseen, air pollution climbs to 58 + 15 * 1 = 73.0 (P1) so it is never starved
     day15_air = svc.repo.get_case(air_case, as_of=now + timedelta(days=15, minutes=1))
@@ -597,11 +611,11 @@ def test_daily_urgency_escalation_and_freeze_on_work_started(build_test_service)
     assert day15_air["urgency_score"] == 73.0
     assert day15_air["urgency"] == "P1"
 
-    # Day 4 unseen: Pothole reaches 85.0 (P0), Day 20 caps strictly at 100.0
+    # Day 4 unseen: the school case remains P2; by day 20 it reaches the ceiling.
     day4_school = svc.repo.get_case(school_case, as_of=now + timedelta(days=4, minutes=1))
     assert day4_school is not None
-    assert day4_school["urgency_score"] == 85.0
-    assert day4_school["urgency"] == "P0"
+    assert day4_school["urgency_score"] == 57.0
+    assert day4_school["urgency"] == "P2"
 
     day20_school = svc.repo.get_case(school_case, as_of=now + timedelta(days=20))
     assert day20_school is not None
