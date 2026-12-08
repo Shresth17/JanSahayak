@@ -108,8 +108,8 @@ export function OfficialLoginView({
   };
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-2xl flex-col justify-center px-4 py-8">
-      <div className="mb-4 flex items-center justify-between gap-2">
+    <main className="mx-auto flex min-h-dvh w-full max-w-2xl flex-col justify-center px-4 py-10">
+      <div className="mb-7 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary font-bold text-primary-foreground">
             JS
@@ -123,7 +123,7 @@ export function OfficialLoginView({
       </div>
 
       {config?.auth.demoBanner ? (
-        <div className="mb-4 space-y-2.5 rounded-2xl border border-primary/25 bg-surface p-3.5 shadow-xs">
+        <div className="mb-4 space-y-3 rounded-2xl border border-primary/25 bg-surface p-4 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-ink">{t("official.quickPortalLaunchTitle")}</span>
             <Badge variant="warning">{t("official.demoHint")}</Badge>
@@ -159,16 +159,17 @@ export function OfficialLoginView({
         </div>
       ) : null}
 
-      <Card>
-        <CardHeader>
-          <h1 className="text-xl font-bold text-ink">{t("official.loginTitle")}</h1>
+      <Card className="overflow-hidden rounded-3xl shadow-lg shadow-primary/5">
+        <div className="h-1.5 bg-primary" />
+        <CardHeader className="space-y-2 p-6 sm:p-8">
+          <h1 className="text-2xl font-bold tracking-tight text-ink">{t("official.loginTitle")}</h1>
           <p className="flex items-center gap-1.5 text-xs text-ink-secondary">
             <ShieldCheck className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
             <span>{t("official.loginSubtitle")}</span>
           </p>
         </CardHeader>
 
-        <CardContent>
+        <CardContent className="px-6 pb-6 sm:px-8 sm:pb-8">
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
             {errorMsg ? <Alert tone="danger">{errorMsg}</Alert> : null}
 

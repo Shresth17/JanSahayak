@@ -33,8 +33,8 @@ function LoginContent(): React.ReactElement {
     : t("app.brandFallback");
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-4 py-8">
-      <div className="mb-4 flex items-center justify-between gap-2">
+    <main className="mx-auto flex min-h-dvh w-full max-w-lg flex-col justify-center px-4 py-10 sm:px-8">
+      <div className="mb-8 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-primary-foreground font-bold">
             JS
@@ -54,15 +54,16 @@ function LoginContent(): React.ReactElement {
         </div>
       ) : null}
 
-      <Card>
-        <CardHeader>
-          <h1 className="text-xl font-bold text-ink">{t("auth.common.welcomeHeading")}</h1>
+      <Card className="overflow-hidden rounded-3xl shadow-lg shadow-primary/5">
+        <div className="h-1.5 bg-primary" />
+        <CardHeader className="space-y-2 p-6 sm:p-8">
+          <h1 className="text-2xl font-bold tracking-tight text-ink">{t("auth.common.welcomeHeading")}</h1>
           <p className="flex items-center gap-1.5 text-xs text-ink-secondary">
             <ShieldCheck className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
             <span>{t("auth.common.trustLine")}</span>
           </p>
         </CardHeader>
-        <CardContent>
+        <CardContent className="px-6 pb-6 sm:px-8 sm:pb-8">
           {configError ? (
             <Alert tone="danger" className="mb-4">
               {t("errors.demoModeBlocked")}

@@ -2,9 +2,12 @@
   "name": "jansahayak-citizen-portal",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": "^22.13.0 || >=24.0.0"
+  },
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
+    "dev": "node scripts/check-node-version.cjs && next dev --webpack",
+    "build": "node scripts/check-node-version.cjs && next build --webpack",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",

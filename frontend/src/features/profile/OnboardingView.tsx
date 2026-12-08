@@ -12,6 +12,7 @@ import { Button } from "@/shared/ui/Button";
 import { Card, CardContent, CardHeader } from "@/shared/ui/Card";
 import { Input } from "@/shared/ui/Input";
 import { ConfigLocationFields } from "./ConfigLocationFields";
+import { OnboardingVoiceGuide } from "./OnboardingVoiceGuide";
 
 export function OnboardingView({
   me,
@@ -78,6 +79,7 @@ export function OnboardingView({
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-5">
+            <OnboardingVoiceGuide />
             {errorText ? <Alert tone="danger">{errorText}</Alert> : null}
 
             <div className="space-y-1.5">

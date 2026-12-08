@@ -208,7 +208,7 @@ export default function ProtectedAppLayout({
       ) : null}
 
       <header className="sticky top-0 z-30 border-b border-border-subtle bg-surface/95 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2 sm:px-4">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-3 sm:px-4">
           <Link href="/" className="flex items-center gap-2 rounded-lg px-1 py-1">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-sm font-bold text-primary-foreground">
               JS
@@ -228,7 +228,7 @@ export default function ProtectedAppLayout({
                   className={cn(
                     "inline-flex min-h-10 items-center gap-1.5 rounded-xl px-3 py-1.5 text-sm font-medium transition-colors",
                     item.active
-                      ? "bg-primary text-primary-foreground"
+                      ? "bg-primary/10 text-primary"
                       : "text-ink-secondary hover:bg-surface-muted hover:text-ink",
                   )}
                 >

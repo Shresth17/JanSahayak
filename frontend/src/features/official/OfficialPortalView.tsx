@@ -21,6 +21,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   ShieldCheck,
   Sparkles,
   Users,
@@ -326,6 +327,8 @@ export function OfficialPortalView({
   );
   const [simulateDays, setSimulateDays] = React.useState<number>(0);
   const [selectedCaseId, setSelectedCaseId] = React.useState<string | null>(null);
+  const [caseSearch, setCaseSearch] = React.useState("");
+  const caseDetailRef = React.useRef<HTMLDivElement>(null);
   const [notes, setNotes] = React.useState<string>("");
   const [followupPrompt, setFollowupPrompt] = React.useState<string>("");
   const [banner, setBanner] = React.useState<{
@@ -566,6 +569,13 @@ export function OfficialPortalView({
 
   const data = overviewQuery.data;
   const cases = data?.cases ?? [];
+  const searchTerm = caseSearch.trim().toLocaleLowerCase();
+  const visibleCases = searchTerm
+    ? cases.filter((item) =>
+        [item.case_id, item.issue_summary, item.department, item.service, item.ward_or_gp]
+          .some((value) => value?.toLocaleLowerCase().includes(searchTerm)),
+      )
+    : cases;
   const dashboard = data?.dashboard;
   const hitlQueue = data?.hitl_queue ?? [];
   const dmAuditFeed = data?.dm_audit_feed ?? [];
@@ -577,6 +587,11 @@ export function OfficialPortalView({
   const underReviewCount = cases.filter((c) => c.status.toUpperCase() === "IN_PROGRESS").length;
 
   const selectedCase: OfficialCase | undefined = cases.find((c) => c.case_id === selectedCaseId);
+  React.useEffect(() => {
+    if (selectedCaseId && window.matchMedia("(max-width: 1023px)").matches) {
+      caseDetailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [selectedCaseId]);
   const selectedCaseAudit = selectedCase
     ? auditLedger.filter((entry) => entry.case_id === selectedCase.case_id)
     : [];
@@ -639,7 +654,7 @@ export function OfficialPortalView({
 
   return (
     <div className="flex min-h-dvh flex-col bg-canvas text-ink">
-      <header className="sticky top-0 z-30 border-b border-border-subtle bg-surface/95 backdrop-blur">
+      <header className="relative z-30 border-b border-border-subtle bg-surface/95 backdrop-blur lg:sticky lg:top-0">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-3">
             <span
@@ -691,11 +706,11 @@ export function OfficialPortalView({
         </div>
 
         {config?.auth.demoBanner ? (
-          <div className="border-t border-border-subtle bg-surface-muted/60 px-4 py-2">
-            <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-1.5 text-xs">
-              <span className="font-semibold text-ink-secondary me-1">
-                {t("official.portalSwitcherLabel")}:
-              </span>
+          <details className="border-t border-border-subtle bg-surface-muted/60 px-4 py-2">
+            <summary className="mx-auto max-w-7xl cursor-pointer py-1 text-xs font-semibold text-ink-secondary">
+              {t("official.portalSwitcherLabel")}
+            </summary>
+            <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-2 pb-1 pt-2 text-xs">
               {GOVERNMENT_PORTALS.filter((p) =>
                 ["dm", "electricity", "water", "drainage", "roads", "sanitation", "all"].includes(
                   p.slug,
@@ -712,7 +727,7 @@ export function OfficialPortalView({
                     variant={
                       isCurrent ? (portal.role === "DM" ? "danger" : "primary") : "outline"
                     }
-                    className="h-7 min-h-0 px-2.5 text-xs"
+                    className="min-h-10 px-3 text-xs"
                     disabled={switchPortalMutation.isPending}
                     onClick={() => switchPortalMutation.mutate(portal)}
                   >
@@ -724,11 +739,11 @@ export function OfficialPortalView({
                 );
               })}
             </div>
-          </div>
+          </details>
         ) : null}
       </header>
 
-      <main className="mx-auto w-full max-w-7xl flex-1 space-y-5 p-4 sm:p-6">
+      <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 p-4 sm:p-6">
         {banner ? (
           <Alert tone={banner.tone} className="flex items-center justify-between gap-2">
             <span>{banner.text}</span>
@@ -742,52 +757,68 @@ export function OfficialPortalView({
           </Alert>
         ) : null}
 
+        <div className="flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-border-subtle bg-surface px-5 py-5 sm:px-6">
+          <div className="max-w-2xl">
+            <p className="text-xs font-bold uppercase tracking-wider text-primary">{t("official.workspaceEyebrow")}</p>
+            <h2 className="mt-1 text-2xl font-bold tracking-tight text-ink">{t("official.workspaceTitle")}</h2>
+            <p className="mt-1 text-sm text-ink-secondary">{t("official.workspaceHelp")}</p>
+          </div>
+        </div>
+
+        {overviewQuery.isError ? (
+          <Alert tone="danger" className="flex flex-wrap items-center justify-between gap-3">
+            <span>{t("official.overviewError")}</span>
+            <Button size="sm" variant="outline" onClick={() => void overviewQuery.refetch()}>{t("app.retry")}</Button>
+          </Alert>
+        ) : null}
+
         <section
-          aria-label="Official desk metrics"
+          aria-label={t("official.workspaceTitle")}
           className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
         >
-          <Card>
+          <Card className="border-t-4 border-t-primary">
             <CardContent className="p-4">
               <p className="text-xs font-medium text-ink-muted">{t("official.kpiTotal")}</p>
               <p className="mt-1 text-2xl font-bold text-ink">
-                {dashboard?.total_master_cases ?? 0}
+                {dashboard?.total_master_cases ?? "—"}
               </p>
             </CardContent>
           </Card>
-          <Card>
+          <Card className="border-t-4 border-t-primary">
             <CardContent className="p-4">
               <p className="text-xs font-medium text-ink-muted">{t("official.kpiActive")}</p>
               <p className="mt-1 text-2xl font-bold text-primary">
-                {dashboard?.active_master_cases ?? 0}
+                {dashboard?.active_master_cases ?? "—"}
               </p>
             </CardContent>
           </Card>
-          <Card>
+          <Card className="border-t-4 border-t-warning">
             <CardContent className="p-4">
               <p className="text-xs font-medium text-ink-muted">{t("official.kpiUnderReview")}</p>
-              <p className="mt-1 text-2xl font-bold text-warning">{underReviewCount}</p>
+              <p className="mt-1 text-2xl font-bold text-warning">{data ? underReviewCount : "—"}</p>
             </CardContent>
           </Card>
-          <Card>
+          <Card className="border-t-4 border-t-danger">
             <CardContent className="p-4">
               <p className="text-xs font-medium text-ink-muted">{t("official.kpiEscalated")}</p>
               <p className="mt-1 text-2xl font-bold text-danger">
-                {(dashboard?.reopened_l2_cases ?? 0) + (dashboard?.p0_incidents ?? 0)}
+                {dashboard ? dashboard.reopened_l2_cases + dashboard.p0_incidents : "—"}
               </p>
             </CardContent>
           </Card>
-          <Card>
+          <Card className="border-t-4 border-t-info">
             <CardContent className="p-4">
               <p className="text-xs font-medium text-ink-muted">{t("official.kpiHitl")}</p>
-              <p className="mt-1 text-2xl font-bold text-info">{hitlQueue.length}</p>
+              <p className="mt-1 text-2xl font-bold text-info">{data ? hitlQueue.length : "—"}</p>
             </CardContent>
           </Card>
         </section>
 
-        <div className="flex flex-wrap items-center gap-2 border-b border-border-subtle pb-3">
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-border-subtle bg-surface p-2" role="group" aria-label={t("official.workspaceTitle")}>
           <Button
             size="sm"
             variant={activeTab === "cases" ? "primary" : "outline"}
+            aria-pressed={activeTab === "cases"}
             onClick={() => setActiveTab("cases")}
           >
             <Building2 className="h-4 w-4" aria-hidden="true" />
@@ -798,6 +829,7 @@ export function OfficialPortalView({
           <Button
             size="sm"
             variant={activeTab === "hitl" ? "primary" : "outline"}
+            aria-pressed={activeTab === "hitl"}
             onClick={() => setActiveTab("hitl")}
           >
             <ShieldCheck className="h-4 w-4" aria-hidden="true" />
@@ -808,6 +840,7 @@ export function OfficialPortalView({
           <Button
             size="sm"
             variant={activeTab === "dm_audit" ? "danger" : "outline"}
+            aria-pressed={activeTab === "dm_audit"}
             onClick={() => setActiveTab("dm_audit")}
           >
             <Gavel className="h-4 w-4" aria-hidden="true" />
@@ -819,12 +852,26 @@ export function OfficialPortalView({
 
         {activeTab === "cases" ? (
           <div className="space-y-4">
-            <div className="space-y-2">
+            <div className="space-y-4 rounded-2xl border border-border-subtle bg-surface p-4 shadow-sm">
+              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
+                <div>
+                  <h3 className="font-bold text-ink">{t("official.queueTitle")}</h3>
+                  <p className="mt-1 text-xs text-ink-secondary">{t("official.queueHelp")}</p>
+                </div>
+                <div className="w-full sm:max-w-xs">
+                  <label htmlFor="official-case-search" className="sr-only">{t("official.searchCases")}</label>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" aria-hidden="true" />
+                    <input id="official-case-search" type="search" value={caseSearch} onChange={(e) => setCaseSearch(e.target.value)} placeholder={t("official.searchCases")} className="min-h-11 w-full rounded-xl border border-border-subtle bg-canvas py-2 pe-3 ps-10 text-sm text-ink" />
+                  </div>
+                </div>
+              </div>
               {!isScopedDesk ? (
                 <div className="flex flex-wrap gap-2" role="group" aria-label={t("official.departmentLabel")}>
                   <Button
                     size="sm"
                     variant={selectedDept === "all" ? "primary" : "outline"}
+                    aria-pressed={selectedDept === "all"}
                     onClick={() => setSelectedDept("all")}
                   >
                     {t("official.allDepartments")}
@@ -834,6 +881,7 @@ export function OfficialPortalView({
                       key={deptName}
                       size="sm"
                       variant={selectedDept === deptName ? "primary" : "outline"}
+                      aria-pressed={selectedDept === deptName}
                       onClick={() => setSelectedDept(deptName)}
                     >
                       <span>{deptName}</span>
@@ -843,31 +891,23 @@ export function OfficialPortalView({
                 </div>
               ) : null}
 
-              <div className="flex flex-wrap gap-2" role="group" aria-label={t("official.allStatuses")}>
-                {(
-                  [
-                    { key: "all", label: t("official.allStatuses") },
-                    { key: "ESCALATED_DM", label: t("official.dmEscalatedFilter") },
-                    { key: "REOPENED_L2", label: t("complaints.statusLabels.reopened_escalated") },
-                    { key: "OPEN", label: t("complaints.statusLabels.routed") },
-                    { key: "IN_PROGRESS", label: t("complaints.statusLabels.under_review") },
-                    { key: "CLOSED", label: t("complaints.statusLabels.closed") },
-                  ] as const
-                ).map((item) => (
-                  <Button
-                    key={item.key}
-                    size="sm"
-                    variant={selectedStatus === item.key ? "secondary" : "ghost"}
-                    onClick={() => setSelectedStatus(item.key)}
-                  >
-                    {item.label}
-                  </Button>
-                ))}
+              <div className="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-4">
+                <div className="min-w-48 flex-1 sm:flex-none">
+                  <label htmlFor="official-status-filter" className="mb-1.5 block text-xs font-semibold text-ink-secondary">{t("official.statusFilterLabel")}</label>
+                  <select id="official-status-filter" value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)} className="min-h-10 w-full rounded-xl border border-border-subtle bg-canvas px-3 text-sm text-ink">
+                    <option value="all">{t("official.allStatuses")}</option>
+                    <option value="ESCALATED_DM">{t("official.dmEscalatedFilter")}</option>
+                    <option value="REOPENED_L2">{t("complaints.statusLabels.reopened_escalated")}</option>
+                    <option value="OPEN">{t("complaints.statusLabels.routed")}</option>
+                    <option value="IN_PROGRESS">{t("complaints.statusLabels.under_review")}</option>
+                    <option value="CLOSED">{t("complaints.statusLabels.closed")}</option>
+                  </select>
+                </div>
 
-                <div className="ms-auto flex items-center gap-1.5">
+                <div className="flex flex-col gap-1.5">
                   <label
                     htmlFor="official-aging-preview"
-                    className="text-xs font-medium text-ink-muted"
+                    className="text-xs font-semibold text-ink-secondary"
                   >
                     {t("official.agingPreviewLabel")}
                   </label>
@@ -875,7 +915,7 @@ export function OfficialPortalView({
                     id="official-aging-preview"
                     value={simulateDays}
                     onChange={(e) => setSimulateDays(Number(e.target.value))}
-                    className="h-8 rounded-lg border border-border-subtle bg-surface px-2 text-xs font-medium text-ink"
+                    className="min-h-10 rounded-xl border border-border-subtle bg-canvas px-3 text-sm text-ink"
                   >
                     <option value={0}>{t("official.agingToday")}</option>
                     <option value={7}>+7d</option>
@@ -888,17 +928,17 @@ export function OfficialPortalView({
 
             {overviewQuery.isLoading ? (
               <p className="py-10 text-center text-sm text-ink-secondary">{t("app.loading")}</p>
-            ) : (
-              <div className="grid gap-5 lg:grid-cols-12">
+            ) : overviewQuery.isError && !data ? null : (
+              <div className="grid items-start gap-5 lg:grid-cols-12">
                 <div className="space-y-3 lg:col-span-7">
-                  {cases.length === 0 ? (
+                  {visibleCases.length === 0 ? (
                     <Card>
                       <CardContent className="py-10 text-center text-sm text-ink-secondary">
-                        {t("official.emptyCases")}
+                        {searchTerm ? t("official.noSearchResults") : t("official.emptyCases")}
                       </CardContent>
                     </Card>
                   ) : (
-                    cases.map((item) => {
+                    visibleCases.map((item) => {
                       const portalStatus = backendToPortalStatus(
                         item.status,
                         item.escalation_level ?? 0,
@@ -1034,7 +1074,7 @@ export function OfficialPortalView({
                   )}
                 </div>
 
-                <div className="lg:col-span-5">
+                <div ref={caseDetailRef} className="scroll-mt-4 lg:col-span-5">
                   {selectedCase ? (
                     <Card className="sticky top-20">
                       <CardHeader className="space-y-2 border-b border-border-subtle">

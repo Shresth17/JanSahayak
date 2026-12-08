@@ -62,7 +62,7 @@ export function Composer({
   };
 
   return (
-    <div className="border-t border-border-subtle bg-surface p-2.5 sm:p-3 space-y-2">
+    <div className="space-y-2 border-t border-border-subtle bg-surface p-3 sm:p-4">
       {activeClarifier ? (
         <div className="flex items-center justify-between gap-2 rounded-xl border border-info/30 bg-info-soft px-3 py-2 text-xs text-info">
           <span className="font-medium line-clamp-2">
@@ -99,10 +99,10 @@ export function Composer({
       {statusBar}
       {attachmentBar}
 
-      <div className="flex items-end gap-2">
+      <div className="flex flex-wrap items-end gap-2 sm:flex-nowrap">
         {leadingControls}
 
-        <div className="min-w-0 flex-1">
+        <div className="order-first min-w-0 w-full sm:order-none sm:w-auto sm:flex-1">
           <label htmlFor="chat-composer-input" className="sr-only">
             {t("composerPlaceholder")}
           </label>
@@ -114,7 +114,7 @@ export function Composer({
             onChange={(e) => onDraftChange(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={t("composerPlaceholder")}
-            className="min-h-12 w-full resize-none rounded-xl border border-border-strong bg-canvas px-3.5 py-2.5 text-base text-ink placeholder:text-ink-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="min-h-12 w-full resize-none rounded-xl border border-border-subtle bg-canvas px-3.5 py-2.5 text-base text-ink placeholder:text-ink-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
         </div>
 

@@ -82,6 +82,15 @@
     }
   },
   "onboarding": {
+    "voiceGuideTitle": "Hindi voice guide",
+    "voicePlaying": "The guide is playing. Press the speaker to stop.",
+    "voiceReady": "Press the speaker to listen to the guide again.",
+    "voiceTapToPlay": "Press the speaker to listen to the guide.",
+    "voiceUnavailable": "Voice guidance is unavailable in this browser.",
+    "voicePlay": "Play Hindi voice guide",
+    "voiceStop": "Stop voice guide",
+    "voiceStopShort": "Stop guide",
+    "voicePlayShort": "Listen to guide",
     "title": "Set up your profile",
     "subtitle": "Optional. Saving your default location helps avoid follow-up questions.",
     "displayNameLabel": "Your name (optional)",
@@ -94,6 +103,9 @@
     "skipToChat": "Skip and go to chat"
   },
   "chat": {
+    "gettingStartedHint": "Type below or tap the microphone to tell us what happened.",
+    "chooseExample": "Choose an example to start, then edit it below:",
+    "trackComplaints": "Check my complaints",
     "emptyTitle": "Hello! How can we help you today?",
     "emptySubtitle": "You can type, record a voice message, or attach a photo in one message.",
     "privacyHint": "Please avoid typing Aadhaar or unnecessary personal phone numbers.",
@@ -190,6 +202,9 @@
     }
   },
   "complaints": {
+    "loadError": "We couldn't load your complaints. Please try again.",
+    "emptyFilterTitle": "No complaints with this status",
+    "emptyFilterBody": "Choose another status or show all your complaints.",
     "title": "My Complaints",
     "subtitle": "Track the latest status of your submitted requests.",
     "emptyTitle": "No complaints yet",
@@ -261,6 +276,15 @@
     "logoutEverywhere": "Log out everywhere"
   },
   "official": {
+    "workspaceEyebrow": "Official workspace",
+    "statusFilterLabel": "Filter by status",
+    "workspaceTitle": "Grievance overview",
+    "workspaceHelp": "Review the queue, open a case and record the next action.",
+    "overviewError": "The case overview could not be loaded. Please try again.",
+    "queueTitle": "Case queue",
+    "queueHelp": "Search the loaded cases or narrow the queue using the filters below.",
+    "searchCases": "Search case ID, issue or location",
+    "noSearchResults": "No loaded cases match your search. Try another term or change the filters.",
     "title": "Officials Desk & Routing Console",
     "subtitle": "Inspect complaints routed to your department desk. Opening a routed case automatically marks it Under Review in the Citizen Portal.",
     "refresh": "Refresh",

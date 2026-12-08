@@ -4,6 +4,10 @@ Mobile-first, voice-first, accessible Next.js App Router portal for citizen inta
 
 ## Quick Start (Fresh Clone)
 
+Use Node.js 22.13 or later in the 22.x series, or Node.js 24 or later. Check
+your version with `node --version` before installing dependencies. If you upgrade
+Node.js, open a new terminal and run `pnpm install` again.
+
 ```bash
 pnpm i
 pnpm dev

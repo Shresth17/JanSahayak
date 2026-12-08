@@ -22,7 +22,7 @@ export function ComplaintsListView({ config }: { config: PortalConfig }): React.
   const locale = usePortalPreferences((s) => s.locale);
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["tickets", statusFilter],
     queryFn: () => {
       const qs = statusFilter !== "all" ? `?status=${encodeURIComponent(statusFilter)}` : "";
@@ -40,9 +40,12 @@ export function ComplaintsListView({ config }: { config: PortalConfig }): React.
 
   return (
     <div className="mx-auto max-w-3xl space-y-5 py-2">
-      <div className="space-y-1">
-        <h1 className="text-2xl font-bold text-ink">{t("complaints.title")}</h1>
-        <p className="text-sm text-ink-secondary">{t("complaints.subtitle")}</p>
+      <div className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-border-subtle bg-surface p-5 sm:p-6">
+        <div className="space-y-1">
+          <h1 className="text-2xl font-bold tracking-tight text-ink">{t("complaints.title")}</h1>
+          <p className="text-sm leading-6 text-ink-secondary">{t("complaints.subtitle")}</p>
+        </div>
+        <Button asChild variant="primary" size="sm"><Link href="/">{t("complaints.startChat")}</Link></Button>
       </div>
 
       <div className="flex flex-wrap gap-2" role="group" aria-label={t("complaints.title")}>
@@ -51,6 +54,7 @@ export function ComplaintsListView({ config }: { config: PortalConfig }): React.
             key={st}
             size="sm"
             variant={statusFilter === st ? "primary" : "outline"}
+            aria-pressed={statusFilter === st}
             onClick={() => setStatusFilter(st)}
           >
             {st === "all" ? t("complaints.filterAll") : formatPortalStatusLabel(st, t)}
@@ -60,12 +64,15 @@ export function ComplaintsListView({ config }: { config: PortalConfig }): React.
 
       {isLoading ? (
         <p className="py-8 text-center text-sm text-ink-secondary">{t("app.loading")}</p>
+      ) : isError && !data ? (
+        <Card><CardContent className="flex flex-col items-center gap-3 py-10 text-center"><p className="text-sm text-ink-secondary">{t("complaints.loadError")}</p><Button variant="outline" onClick={() => void refetch()}>{t("app.retry")}</Button></CardContent></Card>
       ) : items.length === 0 ? (
         <Card>
           <CardContent className="flex flex-col items-center gap-3 py-10 text-center">
             <FileText className="h-10 w-10 text-ink-muted" aria-hidden="true" />
-            <h2 className="text-lg font-bold text-ink">{t("complaints.emptyTitle")}</h2>
-            <p className="max-w-sm text-sm text-ink-secondary">{t("complaints.emptyBody")}</p>
+            <h2 className="text-lg font-bold text-ink">{statusFilter === "all" ? t("complaints.emptyTitle") : t("complaints.emptyFilterTitle")}</h2>
+            <p className="max-w-sm text-sm text-ink-secondary">{statusFilter === "all" ? t("complaints.emptyBody") : t("complaints.emptyFilterBody")}</p>
+            {statusFilter !== "all" ? <Button variant="outline" onClick={() => setStatusFilter("all")}>{t("complaints.filterAll")}</Button> : null}
             <Button asChild className="mt-2">
               <Link href="/">{t("complaints.startChat")}</Link>
             </Button>

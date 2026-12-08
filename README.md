@@ -21,6 +21,10 @@ See [backend/README.md](./backend/README.md) for `.env`, PostgreSQL/SQLite, Olla
 
 ### 2. Frontend (`frontend/`)
 
+Use Node.js 22.13 or newer in the 22.x series, or Node.js 24 or newer. Check
+with `node --version`; after upgrading Node.js, open a new terminal before
+installing dependencies.
+
 ```bash
 cd frontend
 pnpm i

@@ -24,6 +24,7 @@ import { usePortalPreferences } from "@/shared/hooks/usePortalPreferences";
 import { resolveLocalizedText } from "@/shared/i18n/registry";
 import { Alert } from "@/shared/ui/Alert";
 import { Button } from "@/shared/ui/Button";
+import { ScriptedVoiceGuide } from "@/shared/ui/ScriptedVoiceGuide";
 import { AttachmentMenu } from "../attachments/AttachmentMenu";
 import { getAttachmentPlugin, type StagedAttachment } from "../attachments/registry";
 import type { ImageAttachmentMeta } from "../attachments/imagePlugin";
@@ -43,6 +44,14 @@ const LazyAudioRecorderControl = React.lazy(() =>
 );
 
 const EMPTY_MESSAGES: LocalChatMessage[] = [];
+const CHAT_GUIDE =
+  "नमस्ते। जनसहायक में आपका स्वागत है। यहाँ आप अपनी समस्या बता सकते हैं। " +
+  "नीचे बने खाने में समस्या लिखें। या माइक का बटन दबाएं, बोलें, और रिकॉर्डिंग रोकने के लिए माइक फिर दबाएं। " +
+  "फोटो या दस्तावेज़ जोड़ने के लिए प्लस बटन दबाएं। स्थान बताने के लिए स्थान वाला बटन दबाएं। " +
+  "इसके बाद भेजने वाला तीर दबाएं। यदि कोई सवाल पूछा जाए तो इसी जगह जवाब लिखें या बोलें। " +
+  "खाली बातचीत में दिए उदाहरण चुनकर अपनी बात बदल भी सकते हैं। " +
+  "पुरानी शिकायतों और उनकी स्थिति देखने के लिए मेरी शिकायतें दबाएं। नई शिकायत के लिए नई शिकायत दबाएं। " +
+  "अपना आधार नंबर या गैर ज़रूरी निजी जानकारी संदेश में न लिखें। इस आवाज़ को बंद करने या फिर सुनने के लिए जानकारी सुनें वाला बटन दबाएं।";
 
 export type ChatInspectorProps = {
   activeConversationId?: string;
@@ -339,7 +348,7 @@ export function ChatShell({
   };
 
   return (
-    <div className="flex h-[calc(100dvh-8.5rem)] min-h-112 gap-4">
+    <div className="flex h-[calc(100dvh-8.5rem)] min-h-112 gap-4 lg:gap-5">
       <ConversationDrawer
         conversations={conversations}
         activeId={activeConversationId}
@@ -352,10 +361,10 @@ export function ChatShell({
 
       <section
         aria-label={t("nav.chat")}
-        className="flex flex-1 flex-col overflow-hidden rounded-2xl border border-border-subtle bg-surface shadow-xs"
+        className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-3xl border border-border-subtle bg-surface shadow-sm"
       >
-        <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-3 py-2">
-          <div className="flex items-center gap-2">
+        <div className="flex min-h-16 flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2">
             <Button
               variant="ghost"
               size="sm"
@@ -366,7 +375,7 @@ export function ChatShell({
               <PanelLeft className="h-5 w-5" aria-hidden="true" />
               <span>{t("chat.conversations")}</span>
             </Button>
-            <h1 className="text-sm font-bold text-ink truncate">
+            <h1 className="truncate text-base font-bold text-ink">
               {(() => {
                 const activeConv = conversations.find((c) => c.id === activeConversationId);
                 if (!activeConv) return t("chat.newThreadTitle");
@@ -376,12 +385,15 @@ export function ChatShell({
               })()}
             </h1>
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+          <ScriptedVoiceGuide script={CHAT_GUIDE} compact />
           {!isOnline ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2.5 py-1 text-xs font-semibold text-warning">
               <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Offline</span>
             </span>
           ) : null}
+          </div>
         </div>
 
         {!isOnline ? (
@@ -391,7 +403,13 @@ export function ChatShell({
         ) : null}
 
         {messages.length === 0 ? (
-          <ChatEmptyState config={config} onSelectPrompt={(txt) => setDraft(draftKey, txt)} />
+          <ChatEmptyState
+            config={config}
+            onSelectPrompt={(txt) => {
+              setDraft(draftKey, txt);
+              document.getElementById("chat-composer-input")?.focus();
+            }}
+          />
         ) : (
           <MessageList
             conversationId={activeConversationId ?? "__new__"}
